@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, "..", "public");
-const CHROME = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
+const CHROME = process.env.VX_CHROMIUM || "/opt/pw-browsers/chromium";
 const PORT = 8899;
 
 let server = null;
@@ -3000,6 +3000,77 @@ scene("an unchanged roster is not uploaded again after a pull", async (browser) 
 });
 
 // ---------------------------------------------------------------------------------------------
+// The red bar, from the side a coach sees it.
+//
+// Every scene above proves one save in isolation. This walks a SIGNED-IN staff device through
+// every tool screen with a database that accepts everything, the way the live club's database
+// does today (no refused writes in its logs), and asks the only question the club actually
+// asked: does a red "not been saved" / "cannot go into the database" bar appear anywhere? With a
+// healthy database it must never — anything it does show is the app inventing a failure.
+// ---------------------------------------------------------------------------------------------
+scene("a signed-in coach walking every screen against a healthy database never sees a red save bar", async (browser) => {
+  const page = await openLive(browser);
+  const RED = /not been saved|NOT saving|changes? (?:is|are) waiting|cannot go into the database|NOT saved|will not save|refusing the rows/i;
+  const flagged = [];
+  const look = async (where) => {
+    const t = await page.evaluate(() => document.body.innerText || "");
+    const line = t.split("\n").find((l) => RED.test(l));
+    if (line) flagged.push(where + ": " + line.slice(0, 120));
+    if (page.problems.length) { flagged.push(where + ": threw " + page.problems[0].slice(0, 120)); page.problems.length = 0; }
+  };
+  await look("hub");
+  for (const name of TOOLS) {
+    await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(1300);
+    let opened = false;
+    for (const route of [["Tools & AI"], ["Club Administration"], ["Senior A", "Tools & AI"]]) {
+      try { for (const step of route) await tap(page, step); await tap(page, name); opened = true; break; }
+      catch { await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" }); await page.waitForTimeout(900); }
+    }
+    if (!opened) continue;
+    await page.waitForTimeout(700);
+    await look(name);
+  }
+  // And after a real save, on the screen a coach uses most.
+  await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(1500);
+  await page.evaluate(`(() => { const a = ${APP}; const sq = Object.keys(a.roster)[0]; const sw = a.roster[sq][0];
+    a.setAttendStatus(sq, a.todayISO(), sw.id, "present"); })()`).catch(() => {});
+  await page.waitForTimeout(4000);
+  await look("after marking a register");
+  eq(flagged, [], "a red save bar or an error appeared with a database that accepted everything");
+  return TOOLS.length + " screens and a register save, no red bar, " + page.writes.length + " write(s) all accepted";
+});
+
+// ---------------------------------------------------------------------------------------------
+// A stored link to a file that is not in the bucket. The live club has two (a staff photo and a
+// race video whose uploads never finished), and every render of every device asked the store to
+// sign them — 400 "Object not found", over and over. One question per file is enough.
+// ---------------------------------------------------------------------------------------------
+scene("a file that is not in the store is asked about once, not on every render", async (browser) => {
+  const page = await openLive(browser);
+  let asks = 0;
+  await page.route("**/storage/v1/object/sign/**", (r) => { asks++;
+    return r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ statusCode: "404", error: "not_found", message: "Object not found" }) }); });
+  const url = "https://x.supabase.co/storage/v1/object/public/vx-media/staff/gone.jpg";
+  const host = `(() => { function fiber(n){ for (const k in n) if (k.startsWith("__reactFiber$")) return n[k]; return null; }
+    let f = null; for (const n of document.querySelectorAll("*")) { f = fiber(n); if (f) break; }
+    let root = f; while (root.return) root = root.return; const q=[root], seen=new Set();
+    while (q.length) { const x=q.shift(); if (!x||seen.has(x)) continue; seen.add(x);
+      if (x.stateNode && typeof x.stateNode._mediaSrc === "function") return x.stateNode;
+      if (x.stateNode && x.stateNode.logic && typeof x.stateNode.logic._mediaSrc === "function") return x.stateNode.logic;
+      if (x.child) q.push(x.child); if (x.sibling) q.push(x.sibling); } return null; })()`;
+  for (let i = 0; i < 6; i++) {
+    const got = await page.evaluate(`(() => { const a = ${host}; return a ? a._mediaSrc(${JSON.stringify(url)}) : "no-app"; })()`);
+    if (got === "no-app") throw new Error("could not find _mediaSrc on the running app");
+    eq(got, url, "a missing file still hands back its stored address");
+    await page.waitForTimeout(400);
+  }
+  eq(asks, 1, "the store was asked about the same missing file more than once");
+  return "six renders, one request, the stored address kept";
+});
+
+// ---------------------------------------------------------------------------------------------
 const only = process.argv[2];
 await start();
 const browser = await chromium.launch({ executablePath: CHROME });
@@ -3014,6 +3085,10 @@ for (const s of scenes) {
     failed++;
     console.log("  FAIL " + s.name + "\n       " + e.message);
   }
+  // Scenes open their own contexts and never close them. Fifty-odd of them left open drove a
+  // two-core machine to a load of 24 and every later scene timed out on page.goto — failures that
+  // were the harness, not the app. Close whatever the scene left behind before the next one.
+  for (const c of browser.contexts()) await c.close().catch(() => {});
 }
 await browser.close();
 if (server) server.kill();

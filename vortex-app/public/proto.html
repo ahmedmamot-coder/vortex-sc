@@ -9527,7 +9527,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14b';
+const VX_BUILD='2026-12-14c';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -15413,6 +15413,11 @@ class Component extends DCLogic {
     const c=(this._signCache=this._signCache||{})[path];
     const now=Date.now();
     if(c && c.url && c.exp>now) return c.url;
+    // A file the store says is not there. Two references on the live club (a staff photo and a
+    // race video whose uploads never finished) were asked about on every render of every device,
+    // each answered 400 "Object not found" — the same question, the same answer, all day. Asking
+    // again cannot make the file exist, so the answer is remembered for ten minutes.
+    if(c && c.missing && c.exp>now) return url||'';
     // Not signed yet, or close to expiring. Ask, and meanwhile hand back what we have — the
     // stored URL still works while the bucket is public, and once it is private this is a
     // broken image for one render rather than for ever.
@@ -15432,7 +15437,16 @@ class Component extends DCLogic {
       method:'POST',
       headers:{'apikey':this._sbAnon(), 'Authorization':'Bearer '+tok, 'Content-Type':'application/json'},
       body:JSON.stringify({expiresIn:life})
-    }).then(r=>r.ok?r.json():null).then(j=>{
+    }).then(r=>{
+      if(r.ok) return r.json();
+      // 400/404 from the sign endpoint is the object not existing — not a sign-in problem (that is
+      // 401/403) and not the network. Remember it so the next render does not ask again.
+      if(r.status===400 || r.status===404){
+        this._signCache=this._signCache||{};
+        this._signCache[path]={url:'', missing:true, exp:Date.now()+600000};
+      }
+      return null;
+    }).then(j=>{
       const rel=j && (j.signedURL||j.signedUrl);
       if(!rel) return null;
       this._signCache=this._signCache||{};

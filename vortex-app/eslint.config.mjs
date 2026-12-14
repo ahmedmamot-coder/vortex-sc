@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored, minified third-party bundles served as-is (React, Lucide, MediaPipe pose).
+    // Linting them produced every one of the 30 errors `npm run lint` reported — none of them
+    // in code anyone here wrote or can change.
+    "public/assets/**",
+    "public/stroke-lab/vendor/**",
   ]),
 ]);
 
