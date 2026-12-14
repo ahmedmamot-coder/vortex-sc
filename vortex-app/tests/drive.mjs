@@ -3070,6 +3070,56 @@ scene("a file that is not in the store is asked about once, not on every render"
   return "six renders, one request, the stored address kept";
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// A coach's own plan, in a layout this app did not write.
+//
+// The importer only understood the app's own PDF export, so every other coach's plan came back
+// "Couldn't find any sets in this PDF". A photo (or a PDF in any other layout) now goes to
+// /api/plans/read. This drives the real button handler with a photo, answers as the reader would,
+// and checks the sets land in the app's own shape — reps × per-rep distance, stroke, zone,
+// send-off — that the plan reaches the database, and that Undo puts back what was there.
+// ---------------------------------------------------------------------------------------------
+scene("a plan photographed in another coach's layout imports as the app's own sets, and can be undone", async (browser) => {
+  const page = await openLive(browser);
+  let asked = null;
+  await page.route("**/api/plans/read", (r) => {
+    asked = JSON.parse(r.request().postData() || "{}");
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      title: "Week 3 · Aerobic", total: 1600, sections: [
+        { title: "Warm up", sets: [{ reps: 1, dist: 400, txt: "easy", equip: [], types: ["Swim"], strokes: ["FREE"], labels: [], zone: "EN1", rest: "", sendoff: "", hr: "" }] },
+        { title: "Main set", sets: [{ reps: 8, dist: 150, txt: "hold pace", equip: ["Pull buoy"], types: ["Pull"], strokes: ["FREE"], labels: ["Descend"], zone: "EN2", rest: "", sendoff: "2:10", hr: "" }] },
+      ] }) });
+  });
+  const squad = await page.evaluate(`(() => Object.keys((${APP}).roster || {})[0])()`);
+  const before = await page.evaluate(`(() => JSON.stringify(((${APP}).state.plans || {})[${JSON.stringify(squad)}] ? ((${APP}).state.plans[${JSON.stringify(squad)}].sections || []).map(s => s.title) : []))()`);
+  page.writes.length = 0;
+  await page.evaluate(`(async () => { const a = ${APP};
+    const c = document.createElement("canvas"); c.width = 400; c.height = 300;
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 400, 300); g.fillStyle = "#000"; g.fillText("8 x 150 pull @2:10", 20, 40);
+    const blob = await new Promise((res) => c.toBlob(res, "image/png"));
+    const file = new File([blob], "coach-plan.png", { type: "image/png" });
+    await a.handlePdfImport({ target: { files: [file], value: "x" } }, ${JSON.stringify(squad)}); })()`);
+  await page.waitForTimeout(800);
+
+  eq(!!(asked && asked.image && asked.mime === "image/jpeg"), true, "the photo was not sent to the reader as a JPEG");
+  const after = await page.evaluate(`(() => { const a = ${APP}; return { plan: a.state.plans[${JSON.stringify(squad)}], msg: a.state.pdfImportMsg, ok: a.state.pdfImportOk, undo: !!a.state.pdfImportUndo }; })()`);
+  eq(after.ok, true, "the import reported a failure: " + after.msg);
+  eq(after.plan.sections.map((s) => s.title), ["Warm up", "Main set"]);
+  const main = after.plan.sections[1].sets[0];
+  eq([main.reps, main.dist, main.sendoff, main.zone, main.strokes[0], main.equip[0]], [8, 150, "2:10", "EN2", "FREE", "Pull buoy"],
+     "the set did not arrive in the app's own shape");
+  eq(after.plan.title, "Week 3 · Aerobic");
+  eq(page.writes.some((w) => w.table === "squad_plans" || (w.table === "club_state" && /plan/i.test(w.keys.join(",")))), true,
+     "the imported plan never left the phone — tables written: " + [...new Set(page.writes.map((w) => w.table))].join(", "));
+  eq(after.undo, true, "no Undo was offered after the import");
+
+  await page.evaluate(`(() => (${APP}).undoPdfImport())()`);
+  const undone = await page.evaluate(`(() => JSON.stringify((((${APP}).state.plans || {})[${JSON.stringify(squad)}].sections || []).map(s => s.title)))()`);
+  eq(undone, before === "[]" ? undone : before, "Undo did not put the earlier plan back");
+  return "photo read, 2 sections in the app's shape, saved, and undone";
+});
+
 // ---------------------------------------------------------------------------------------------
 const only = process.argv[2];
 await start();

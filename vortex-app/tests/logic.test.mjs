@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { bind, methodSource, describe, it, itAsync, eq, report, SOURCE, sourceBetween, runInSandbox } from "./harness.mjs";
 import { parseSetNotation, perRepDistance, describeSet } from "@/lib/plan-notation";
+import { normalizePlan, normalizeSet, cleanClock } from "@/lib/plan-import";
 // The real route module. Node strips the types, so these tests run the filter that ships
 // rather than a regex-mangled copy of it.
 const AI_ROUTE = await import("../src/app/api/ai/coach/route.ts");
@@ -14374,6 +14375,41 @@ describe("Fitness & body analysis", () => {
   it("is on the swimmer's profile, under the fitness test", () => {
     eq(/bfa: this\.swimmerBodyFitAnalysis\(swObj\)/.test(SOURCE), true);
     eq(SOURCE.indexOf("Log fitness test</button>") < SOURCE.indexOf('<sc-if value="{{ bfa.has }}"'), true);
+  });
+});
+
+
+// A coach's plan read by the model, before any of it reaches the club's plans.
+describe("importing a plan in another coach's layout", () => {
+  it("keeps reps and per-rep distance and maps names onto the app's own chips", () => {
+    const st = normalizeSet({ reps: 8, distance: 100, description: "descend 1-4", stroke: ["freestyle"],
+      types: ["swim"], equipment: ["pull buoy", "paddles"], zone: "E-2", sendoff: "1.30", rest: "", focus: ["desc"] });
+    eq(st.reps, 8); eq(st.dist, 100); eq(st.strokes, ["FREE"]); eq(st.equip, ["Pull buoy", "Paddles"]);
+    eq(st.zone, "EN2"); eq(st.sendoff, "1:30"); eq(st.labels, ["Descend"]); eq(st.types, ["Swim"]);
+  });
+  it("keeps what has no chip as words instead of dropping it", () => {
+    const st = normalizeSet({ reps: 4, distance: 50, description: "", stroke: ["choice"], equipment: ["tempo trainer"] });
+    eq(/choice/.test(st.txt) && /tempo trainer/.test(st.txt), true);
+  });
+  it("throws out what cannot be a set", () => {
+    eq(normalizeSet({ reps: 1, distance: 2026 }), null);
+    eq(normalizeSet({ reps: 1, distance: 0 }), null);
+    eq(normalizeSet({ reps: 1, distance: 33 }), null);
+    eq(normalizeSet({ reps: 500, distance: 50 }).reps, 100);
+  });
+  it("reads a send-off or rest written any common way", () => {
+    eq(cleanClock("@1:30"), "1:30"); eq(cleanClock("90"), "1:30"); eq(cleanClock(":20"), ":20");
+    eq(cleanClock("20s"), ":20"); eq(cleanClock("fast"), "");
+  });
+  it("drops empty sections and totals the metres", () => {
+    const p = normalizePlan({ title: "Week 3", sections: [
+      { title: "Warm up", sets: [{ reps: 1, distance: 400 }] },
+      { title: "Notes", sets: [] },
+      { title: "Main", sets: [{ reps: 8, distance: 100 }, { reps: 1, distance: 9999 }] } ] });
+    eq(p.sections.map((s) => s.title), ["Warm up", "Main"]); eq(p.total, 1200); eq(p.title, "Week 3");
+  });
+  it("survives an answer that is not a plan at all", () => {
+    eq(normalizePlan(null).sections, []); eq(normalizePlan({ sections: "x" }).total, 0);
   });
 });
 

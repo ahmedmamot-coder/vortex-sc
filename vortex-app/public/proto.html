@@ -4048,9 +4048,10 @@ if ('serviceWorker' in navigator) {
                           <span style="display:flex;align-items:center;gap:5px;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:6px 9px" title="Changeover time between sets — kit, instructions, turnaround"><i data-lucide="hourglass" style="width:15px;height:15px;color:#7A8296"></i><input value="{{ planSetGap }}" oninput="{{ onPlanSetGap }}" placeholder="0:00" style="width:44px;border:none;outline:none;background:none;font-family:var(--font-mono);font-size:12.5px;font-weight:700;color:#0C1116;text-align:center"><span style="font-size:10px;color:#9AA2B4;font-weight:700">gap</span></span>
                         </div>
                         <div style="display:flex;align-items:center;gap:6px;margin-top:8px;background:#F3EEFF;border:1px solid #DBCBFB;border-radius:10px;padding:7px 9px"><i data-lucide="clock" style="width:14px;height:14px;color:#7C4DFF"></i><span style="font-size:11.5px;font-weight:700;color:#5B34C9">Finishes {{ planTimeWindow }}</span></div>
-                        <input id="vx-pdf-input" type="file" accept="application/pdf" onchange="{{ onPdfFileChange }}" style="display:none">
-                        <button onclick="{{ onImportPdfClick }}" style="margin-top:11px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:1.5px dashed var(--vx-blue);border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="file-up" style="width:16px;height:16px"></i> Import plan from PDF</button>
+                        <input id="vx-pdf-input" type="file" accept="application/pdf,image/*" onchange="{{ onPdfFileChange }}" style="display:none">
+                        <button onclick="{{ onImportPdfClick }}" style="margin-top:11px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:1.5px dashed var(--vx-blue);border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="file-up" style="width:16px;height:16px"></i> Import plan · PDF or photo, any layout</button>
                         <sc-if value="{{ pdfImportMsg }}" hint-placeholder-val="{{ false }}"><p style="margin:8px 2px 0;font-size:11.5px;font-weight:600;color:{{ pdfImportMsgColor }}">{{ pdfImportMsg }}</p></sc-if>
+                        <sc-if value="{{ pdfImportUndoShow }}" hint-placeholder-val="{{ false }}"><button onclick="{{ onPdfImportUndo }}" style="margin:6px 2px 0;border:none;background:none;padding:0;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:700;color:var(--vx-blue-dark);text-decoration:underline">Undo import</button></sc-if>
                         <button onclick="{{ onOpenSeason }}" style="margin-top:9px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:rgba(124,77,255,.1);color:#7C4DFF;border:1.5px solid #7C4DFF;border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="calendar-range" style="width:16px;height:16px"></i> Season plan · phases &amp; taper</button>
                       </div>
                       <sc-for list="{{ planSections }}" as="ps" hint-placeholder-count="4">
@@ -9527,7 +9528,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14c';
+const VX_BUILD='2026-12-14d';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -21826,148 +21827,239 @@ class Component extends DCLogic {
     const meta={ clubName:(this.brandConfig&&this.brandConfig.clubName)||'Vortex Swimming Club', squadName:sq.name, printDate:dl, title:rec.title||plan.title||'Session', zoneLabel:rec.zone||plan.zone||'', coach:sq.coach||'', startTime:rec.time||plan._time||'' };
     this._openPlanSheet((rec.title||'Session')+' — '+sq.name, this._planSheetHTML(plan, sq, meta));
   }
+  // ---- Importing a session plan from a file ----
+  //
+  // Coaches bring plans in every layout there is — another club's template, a Word table saved
+  // as PDF, a photo of a printed sheet. This screen only ever understood two: the app's own PDF
+  // export and one older format, so every other plan ended at "Couldn't find any sets in this
+  // PDF" and was typed in again by hand.
+  //
+  // The app's own exports are still read here, on the phone, instantly and offline — that reader
+  // is exact for the layout it was written for. Anything else, and any photo, goes to
+  // /api/plans/read, which reads the plan the way a coach does and returns sets already in this
+  // app's shape: reps × distance, stroke, zone, send-off, rest, equipment. Either way the plan
+  // that was there before is kept, and Undo puts it back.
+  async _pdfLines(file){
+    if(!window.pdfjsLib) throw new Error('PDF engine unavailable');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await file.arrayBuffer();
+    const doc = await window.pdfjsLib.getDocument({data:buf}).promise;
+    let lines=[];
+    for(let i=1;i<=doc.numPages;i++){
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      let curY=null, curRow=[];
+      const flushRow=()=>{ if(!curRow.length) return;
+        curRow.sort((a,b)=>a.x-b.x);
+        let s=''; let prevEnd=null;
+        curRow.forEach(it=>{
+          if(prevEnd!=null){ const gap=it.x-prevEnd; s += (gap>18) ? '\t' : ' '; }
+          s += it.str; prevEnd = it.x + it.w;
+        });
+        lines.push(s);
+        curRow=[];
+      };
+      content.items.forEach(it=>{
+        const y=Math.round(it.transform[5]);
+        if(curY===null || Math.abs(y-curY)>3){ flushRow(); curY=y; }
+        curRow.push({str:it.str, x:it.transform[4], w:(it.width||0)});
+      });
+      flushRow();
+    }
+    lines = lines.map(l=>l.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim()).filter(Boolean);
+    return lines;
+  }
+  // The on-phone reader for the app's own export (and the older synthetic format). Returns
+  // {usable, total, capturedTitle} or null when it finds nothing it recognises.
+  _parsePlanLinesLocal(lines){
+    lines = lines.map(l=>l.replace(/generated\s*from\s*the\s*vortex\s*sc\s*coaching\s*app/ig,'').replace(/vortex\s*swimming\s*club/ig,'').replace(/--\s*\d+\s*of\s*\d+\s*--/ig,'').trim());
+    lines = lines.filter(l=>l && !/^generated from/i.test(l) && !/^vortex swimming$/i.test(l) && !/^club$/i.test(l) && !/^S\s+E\s+S\s+S\s+I\s+O\s+N/i.test(l));
+    if(!lines.length) return null;
+
+    const equipWords=['fins','paddles','pull buoy','buoy','kickboard','board','snorkel','band'];
+    const equipMap={buoy:'Pull buoy','pull buoy':'Pull buoy',board:'Kickboard',kickboard:'Kickboard',fins:'Fins',paddles:'Paddles',snorkel:'Snorkel',band:'Band'};
+    const typeWords=[['drill','Drill'],['scull','Scull'],['sculling','Scull'],['kick','Kick'],['pull','Pull'],['swim','Swim'],['freestyle','Swim'],['backstroke','Swim'],['breaststroke','Swim'],['butterfly','Swim'],['medley','Swim']];
+
+    const timeMarkerRe=/^\d{1,2}:\d{2}\s*[AP]M$/i;
+    const isModeB = lines.some(l=>timeMarkerRe.test(l));
+    const sections=[]; let curSec=null; let curSet=null; let capturedTitle='';
+    const pushSet=()=>{ if(curSet && curSec){ curSec.sets.push(curSet); } curSet=null; };
+
+    if(isModeB){
+      // Real coach-export format: time-of-day + running-volume lines delimit sections.
+      // Structure per section: [title-set line][subtitle line][TIME][VOLUME][set]...[set]
+      const volumeOnlyRe=/^[\d,]{2,6}$/;
+      const headerBlockRe=/(^[A-Za-z]{3},\s)|(\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M)|(^◦)|(^group:)|(^session summary)|(^vortex sc\b)/i;
+      const weekSessionRe=/week\s*\d+.*session\s*\d+/i;
+      lines.forEach(l=>{ if(!capturedTitle && weekSessionRe.test(l)) capturedTitle = l.replace(/^◦\s*/,'').trim(); });
+      const cleanLines = lines.filter(l=>!headerBlockRe.test(l));
+      const setLineB=/^(\d+)\s*[\u00d7x]\s*([\d,]+)\s*m?\s*(?:@\s*([\d:]+'?))?\s*[\t\-\u2013\u2014:]*\s*(.*)$/i;
+
+      for(let idx=0; idx<cleanLines.length; idx++){
+        const line=cleanLines[idx];
+        const sm=line.match(setLineB);
+        if(sm && sm[4] && sm[4].trim()){
+          const nextL=cleanLines[idx+1], next2L=cleanLines[idx+2];
+          const nextIsSubtitle = nextL!=null && !setLineB.test(nextL) && !timeMarkerRe.test(nextL) && !volumeOnlyRe.test(nextL);
+          const next2IsTime = next2L!=null && timeMarkerRe.test(next2L);
+          const reps=parseInt(sm[1],10)||1;
+          const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
+          const interval=sm[3]||'';
+          let txt=sm[4].trim();
+          if(nextIsSubtitle && next2IsTime){
+            pushSet();
+            curSec={title:txt, sets:[]}; sections.push(curSec);
+            txt = nextL.trim();
+            idx += 3; // skip subtitle, TIME, VOLUME
+            curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+            continue;
+          }
+          if(!curSec){ curSec={title:'Session', sets:[]}; sections.push(curSec); }
+          pushSet();
+          curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+          continue;
+        }
+        if(timeMarkerRe.test(line) || volumeOnlyRe.test(line)) continue;
+        if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
+      }
+      pushSet();
+    } else {
+      // Legacy synthetic format: ALL-CAPS section headers ending in "· <dist>m"
+      const secHeadRe=/^([A-Z0-9][A-Z0-9 .,\-\u2013&\/']{2,60}?)\s*[\u00b7\-]\s*([\d,]+)\s*m$/;
+      const setStartRe=/^(?:(\d+)\s*[\u00d7x]\s*)?([\d,]+)\s*m\b\s*(?:@\s*([\d:]+'?))?\s*(.*)$/i;
+
+      lines.forEach(line=>{
+        const hm=line.match(secHeadRe);
+        if(hm && !/^\d/.test(line) && line===line.replace(/[a-z]/g,(c)=>c)){
+          pushSet();
+          curSec={title: hm[1].trim().replace(/\s+/g,' '), sets:[]};
+          sections.push(curSec);
+          return;
+        }
+        const sm=line.match(setStartRe);
+        if(sm && curSec){
+          pushSet();
+          const reps=parseInt(sm[1],10)||1;
+          const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
+          const interval=sm[3]||'';
+          let rest=sm[4]||'';
+          curSet={dist, txt:rest.trim(), equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+          return;
+        }
+        if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
+      });
+      pushSet();
+    }
+
+    // post-process each set: extract equipment, rest note, type tags; fold reps/interval into txt prefix
+    sections.forEach(sec=>{
+      sec.sets = sec.sets.filter(s=>s.dist>0 && s.dist<=3000).map(s=>{
+        let txt=s.txt;
+        const low0=txt.toLowerCase();
+        equipWords.forEach(w=>{ if(new RegExp('\\b'+w+'s?\\b','i').test(txt)){ const g=equipMap[w]; if(g && !s.equip.includes(g)) s.equip.push(g); } });
+        txt = txt.replace(/\bfins\b/ig,'').replace(/\bpaddles\b/ig,'').replace(/\bpull buoy\b/ig,'').replace(/\bkickboard\b/ig,'').replace(/\bsnorkel\b/ig,'').replace(/\bband\b/ig,'');
+        const restM=txt.match(/rest\s*([\d:]+'?\"?)/i);
+        if(restM){ s.rest="Rest "+restM[1]; txt=txt.replace(restM[0],''); }
+        typeWords.forEach(([w,label])=>{ if(new RegExp('\\b'+w+'\\b','i').test(txt) && !s.types.includes(label)) s.types.push(label); });
+        if(!s.types.length) s.types.push('Swim');
+        txt=txt.replace(/\s{2,}/g,' ').replace(/\s+([.,])/g,'$1').trim();
+        let prefix = s._reps>1 ? (s._reps+'\u00d7') : '';
+        if(s._interval) prefix += (prefix?' ':'')+'@ '+s._interval;
+        const finalTxt = prefix ? (prefix+' '+txt).trim() : txt;
+        return {dist:s.dist*s._reps, txt:finalTxt||'Set', equip:s.equip, types:s.types, rest:s.rest};
+      });
+    });
+    const usable = sections.filter(s=>s.sets.length);
+    const total = usable.reduce((a,s)=>a+s.sets.reduce((x,y)=>x+y.dist,0),0);
+    if(!usable.length || !total) return null;
+
+    return {usable, total, capturedTitle};
+  }
+  // Ask the server to read a plan in any layout. {ok:true, plan} or {ok:false, error}.
+  async _readPlanOnServer(file, isImg, lines){
+    const tok=(window.__VX_AUTH && window.__VX_AUTH.token)||'';
+    if(!tok) return {ok:false, error:'Sign in again to import plans in other layouts.'};
+    let body;
+    try{
+      if(isImg){
+        body={image: await this._sheetToJpeg(file, 2000, 0.85), mime:'image/jpeg'};
+      } else if(file.size <= 3000000){
+        const dataUrl=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>rej(new Error('read')); fr.readAsDataURL(file); });
+        body={pdf:String(dataUrl)};
+      } else {
+        // Over what one request can carry. The words are what matter, and they were already
+        // taken out of the PDF on this phone.
+        body={text:(lines||[]).join('\n')};
+      }
+    }catch(e){ return {ok:false, error:'Could not open that file on this device.'}; }
+    const ctl=(typeof AbortController!=='undefined') ? new AbortController() : null;
+    const timer=setTimeout(()=>{ try{ ctl && ctl.abort(); }catch(e){} }, 58000);
+    try{
+      const r=await fetch('/api/plans/read', {method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},
+        body:JSON.stringify(body), signal: ctl?ctl.signal:undefined});
+      const j=await r.json().catch(()=>null);
+      if(!r.ok || !j || j.error) return {ok:false, error:(j&&j.error)||('The plan reader returned HTTP '+r.status)};
+      if(!Array.isArray(j.sections) || !j.sections.length) return {ok:false, error:'No sets could be found in that file.'};
+      return {ok:true, plan:j};
+    }catch(e){
+      const aborted=e && (e.name==='AbortError' || /abort/i.test(e.message||''));
+      return {ok:false, error: aborted ? 'The plan reader took too long — try a shorter PDF.' : 'Could not reach the plan reader — check the connection and try again.'};
+    }finally{ clearTimeout(timer); }
+  }
   async handlePdfImport(e, squadId){
     const file = e.target.files && e.target.files[0];
     e.target.value='';
     if(!file) return;
-    this.setState({pdfImportBusy:true, pdfImportMsg:'Reading PDF\u2026', pdfImportOk:true});
-    try{
-      if(!window.pdfjsLib) throw new Error('PDF engine unavailable');
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-      const buf = await file.arrayBuffer();
-      const doc = await window.pdfjsLib.getDocument({data:buf}).promise;
-      let lines=[];
-      for(let i=1;i<=doc.numPages;i++){
-        const page = await doc.getPage(i);
-        const content = await page.getTextContent();
-        let curY=null, curRow=[];
-        const flushRow=()=>{ if(!curRow.length) return;
-          curRow.sort((a,b)=>a.x-b.x);
-          let s=''; let prevEnd=null;
-          curRow.forEach(it=>{
-            if(prevEnd!=null){ const gap=it.x-prevEnd; s += (gap>18) ? '\t' : ' '; }
-            s += it.str; prevEnd = it.x + it.w;
-          });
-          lines.push(s);
-          curRow=[];
-        };
-        content.items.forEach(it=>{
-          const y=Math.round(it.transform[5]);
-          if(curY===null || Math.abs(y-curY)>3){ flushRow(); curY=y; }
-          curRow.push({str:it.str, x:it.transform[4], w:(it.width||0)});
-        });
-        flushRow();
-      }
-      lines = lines.map(l=>l.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim()).filter(Boolean);
-      lines = lines.map(l=>l.replace(/generated\s*from\s*the\s*vortex\s*sc\s*coaching\s*app/ig,'').replace(/vortex\s*swimming\s*club/ig,'').replace(/--\s*\d+\s*of\s*\d+\s*--/ig,'').trim());
-      lines = lines.filter(l=>l && !/^generated from/i.test(l) && !/^vortex swimming$/i.test(l) && !/^club$/i.test(l) && !/^S\s+E\s+S\s+S\s+I\s+O\s+N/i.test(l));
-      if(!lines.length) throw new Error('No readable text found in this PDF');
-
-      const equipWords=['fins','paddles','pull buoy','buoy','kickboard','board','snorkel','band'];
-      const equipMap={buoy:'Pull buoy','pull buoy':'Pull buoy',board:'Kickboard',kickboard:'Kickboard',fins:'Fins',paddles:'Paddles',snorkel:'Snorkel',band:'Band'};
-      const typeWords=[['drill','Drill'],['scull','Scull'],['sculling','Scull'],['kick','Kick'],['pull','Pull'],['swim','Swim'],['freestyle','Swim'],['backstroke','Swim'],['breaststroke','Swim'],['butterfly','Swim'],['medley','Swim']];
-
-      const timeMarkerRe=/^\d{1,2}:\d{2}\s*[AP]M$/i;
-      const isModeB = lines.some(l=>timeMarkerRe.test(l));
-      const sections=[]; let curSec=null; let curSet=null; let capturedTitle='';
-      const pushSet=()=>{ if(curSet && curSec){ curSec.sets.push(curSet); } curSet=null; };
-
-      if(isModeB){
-        // Real coach-export format: time-of-day + running-volume lines delimit sections.
-        // Structure per section: [title-set line][subtitle line][TIME][VOLUME][set]...[set]
-        const volumeOnlyRe=/^[\d,]{2,6}$/;
-        const headerBlockRe=/(^[A-Za-z]{3},\s)|(\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M)|(^◦)|(^group:)|(^session summary)|(^vortex sc\b)/i;
-        const weekSessionRe=/week\s*\d+.*session\s*\d+/i;
-        lines.forEach(l=>{ if(!capturedTitle && weekSessionRe.test(l)) capturedTitle = l.replace(/^◦\s*/,'').trim(); });
-        const cleanLines = lines.filter(l=>!headerBlockRe.test(l));
-        const setLineB=/^(\d+)\s*[\u00d7x]\s*([\d,]+)\s*m?\s*(?:@\s*([\d:]+'?))?\s*[\t\-\u2013\u2014:]*\s*(.*)$/i;
-
-        for(let idx=0; idx<cleanLines.length; idx++){
-          const line=cleanLines[idx];
-          const sm=line.match(setLineB);
-          if(sm && sm[4] && sm[4].trim()){
-            const nextL=cleanLines[idx+1], next2L=cleanLines[idx+2];
-            const nextIsSubtitle = nextL!=null && !setLineB.test(nextL) && !timeMarkerRe.test(nextL) && !volumeOnlyRe.test(nextL);
-            const next2IsTime = next2L!=null && timeMarkerRe.test(next2L);
-            const reps=parseInt(sm[1],10)||1;
-            const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
-            const interval=sm[3]||'';
-            let txt=sm[4].trim();
-            if(nextIsSubtitle && next2IsTime){
-              pushSet();
-              curSec={title:txt, sets:[]}; sections.push(curSec);
-              txt = nextL.trim();
-              idx += 3; // skip subtitle, TIME, VOLUME
-              curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-              continue;
-            }
-            if(!curSec){ curSec={title:'Session', sets:[]}; sections.push(curSec); }
-            pushSet();
-            curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-            continue;
-          }
-          if(timeMarkerRe.test(line) || volumeOnlyRe.test(line)) continue;
-          if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
-        }
-        pushSet();
-      } else {
-        // Legacy synthetic format: ALL-CAPS section headers ending in "· <dist>m"
-        const secHeadRe=/^([A-Z0-9][A-Z0-9 .,\-\u2013&\/']{2,60}?)\s*[\u00b7\-]\s*([\d,]+)\s*m$/;
-        const setStartRe=/^(?:(\d+)\s*[\u00d7x]\s*)?([\d,]+)\s*m\b\s*(?:@\s*([\d:]+'?))?\s*(.*)$/i;
-
-        lines.forEach(line=>{
-          const hm=line.match(secHeadRe);
-          if(hm && !/^\d/.test(line) && line===line.replace(/[a-z]/g,(c)=>c)){
-            pushSet();
-            curSec={title: hm[1].trim().replace(/\s+/g,' '), sets:[]};
-            sections.push(curSec);
-            return;
-          }
-          const sm=line.match(setStartRe);
-          if(sm && curSec){
-            pushSet();
-            const reps=parseInt(sm[1],10)||1;
-            const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
-            const interval=sm[3]||'';
-            let rest=sm[4]||'';
-            curSet={dist, txt:rest.trim(), equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-            return;
-          }
-          if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
-        });
-        pushSet();
-      }
-
-      // post-process each set: extract equipment, rest note, type tags; fold reps/interval into txt prefix
-      sections.forEach(sec=>{
-        sec.sets = sec.sets.filter(s=>s.dist>0 && s.dist<=3000).map(s=>{
-          let txt=s.txt;
-          const low0=txt.toLowerCase();
-          equipWords.forEach(w=>{ if(new RegExp('\\b'+w+'s?\\b','i').test(txt)){ const g=equipMap[w]; if(g && !s.equip.includes(g)) s.equip.push(g); } });
-          txt = txt.replace(/\bfins\b/ig,'').replace(/\bpaddles\b/ig,'').replace(/\bpull buoy\b/ig,'').replace(/\bkickboard\b/ig,'').replace(/\bsnorkel\b/ig,'').replace(/\bband\b/ig,'');
-          const restM=txt.match(/rest\s*([\d:]+'?\"?)/i);
-          if(restM){ s.rest="Rest "+restM[1]; txt=txt.replace(restM[0],''); }
-          typeWords.forEach(([w,label])=>{ if(new RegExp('\\b'+w+'\\b','i').test(txt) && !s.types.includes(label)) s.types.push(label); });
-          if(!s.types.length) s.types.push('Swim');
-          txt=txt.replace(/\s{2,}/g,' ').replace(/\s+([.,])/g,'$1').trim();
-          let prefix = s._reps>1 ? (s._reps+'\u00d7') : '';
-          if(s._interval) prefix += (prefix?' ':'')+'@ '+s._interval;
-          const finalTxt = prefix ? (prefix+' '+txt).trim() : txt;
-          return {dist:s.dist*s._reps, txt:finalTxt||'Set', equip:s.equip, types:s.types, rest:s.rest};
-        });
-      });
-      const usable = sections.filter(s=>s.sets.length);
-      const total = usable.reduce((a,s)=>a+s.sets.reduce((x,y)=>x+y.dist,0),0);
-      if(!usable.length || !total) throw new Error('Couldn\u2019t find any sets in this PDF \u2014 try a clearer export');
-
+    const isImg = /^image\//i.test(file.type||'') || /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name||'');
+    // What is on screen now, so the import can be undone. A deep copy: mutatePlan edits in place.
+    const cur=(this.state.plans||{})[squadId];
+    const before = cur ? JSON.parse(JSON.stringify({sections:cur.sections||[], title:cur.title||''})) : null;
+    const name=String(file.name||'').slice(0,60);
+    this.setState({pdfImportBusy:true, pdfImportMsg:isImg?'Reading the photo…':'Reading PDF…', pdfImportOk:true, pdfImportUndo:null});
+    const done=(msg)=>this.setState({pdfImportBusy:false, pdfImportMsg:msg, pdfImportOk:true, pdfImportUndo: before ? {squadId, before} : null});
+    const applyLocal=(local, note)=>{
       this.mutatePlan(squadId, p=>{
-        p.sections = usable.map(s=>({id:this._uid('sec'), title:s.title, sets:s.sets.map(st=>({id:this._uid('s'), ...st}))}));
-        if(capturedTitle) p.title = capturedTitle;
+        p.sections = local.usable.map(s=>({id:this._uid('sec'), title:s.title, sets:s.sets.map(st=>({id:this._uid('s'), ...st}))}));
+        if(local.capturedTitle) p.title = local.capturedTitle;
       });
-      this.setState({pdfImportBusy:false, pdfImportMsg:'Imported '+total.toLocaleString()+'m across '+usable.length+' sections \u2713', pdfImportOk:true});
+      done('Imported '+local.total.toLocaleString()+'m across '+local.usable.length+' sections ✓'+(note||''));
+    };
+    try{
+      let lines=[], local=null;
+      if(!isImg){
+        lines = await this._pdfLines(file);
+        try{ local=this._parsePlanLinesLocal(lines.slice()); }catch(err){ local=null; }
+        // The app's own export: read here, exactly, with no network.
+        const ours = lines.some(l=>/vortex/i.test(l));
+        if(ours && local && local.usable.length){ applyLocal(local); return; }
+      }
+      this.setState({pdfImportMsg:'Reading '+(isImg?'the photo':(name||'the plan'))+' — this takes a few seconds…'});
+      const res = await this._readPlanOnServer(file, isImg, lines);
+      if(res.ok){
+        const plan=res.plan;
+        this.mutatePlan(squadId, p=>{
+          p.sections = plan.sections.map(sec=>({id:this._uid('sec'), title:String(sec.title||'Set'),
+            sets:(sec.sets||[]).map(st=>({id:this._uid('s'), reps:Number(st.reps)||1, dist:Number(st.dist)||0, txt:String(st.txt||''),
+              equip:st.equip||[], types:st.types||['Swim'], strokes:st.strokes||[], labels:st.labels||[], zone:st.zone||'',
+              rest:st.rest||'', sendoff:st.sendoff||'', hr:''}))}));
+          if(plan.title) p.title = String(plan.title);
+        });
+        const n=plan.sections.reduce((a,s)=>a+(s.sets||[]).length,0);
+        done('Imported '+Number(plan.total||0).toLocaleString()+'m — '+n+' sets in '+plan.sections.length+' sections ✓ Check them, then save.');
+        return;
+      }
+      // The reader could not be reached or did not answer. If this phone's own reader found
+      // something, that is better than nothing — and it says which one was used.
+      if(local && local.usable.length){ applyLocal(local, ' (read on this phone — check the sets)'); return; }
+      throw new Error(res.error);
     } catch(err){
-      this.setState({pdfImportBusy:false, pdfImportMsg:(err && err.message) || 'Import failed \u2014 try a different PDF', pdfImportOk:false});
+      this.setState({pdfImportBusy:false, pdfImportMsg:(err && err.message) || 'Import failed — try a different file', pdfImportOk:false, pdfImportUndo:null});
     }
+  }
+  undoPdfImport(){
+    const u=this.state.pdfImportUndo; if(!u || !u.before) return;
+    this.mutatePlan(u.squadId, p=>{ p.sections=JSON.parse(JSON.stringify(u.before.sections||[])); p.title=u.before.title||p.title; });
+    this.setState({pdfImportUndo:null, pdfImportMsg:'Import undone — the plan is back as it was.', pdfImportOk:true});
   }
 
   printPlanNow(){
@@ -25557,6 +25649,7 @@ class Component extends DCLogic {
       onImportPdfClick:()=>{ const el=document.getElementById('vx-pdf-input'); if(el) el.click(); },
       pdfImportBusy:S.pdfImportBusy, pdfImportMsg:S.pdfImportMsg, pdfImportMsgColor: S.pdfImportOk?'#0C7A4F':'#B42318',
       onPdfFileChange:(e)=>this.handlePdfImport(e, S.squadId),
+      pdfImportUndoShow: !!(S.pdfImportUndo && S.pdfImportUndo.squadId===S.squadId && !S.pdfImportBusy), onPdfImportUndo:()=>this.undoPdfImport(),
       shareNote:S.shareNote, shareNoteColor: S.shareNote?'#0C7A4F':'transparent',
       attendSummary, attendList,
       meetChips, selMeet, resultRows,
