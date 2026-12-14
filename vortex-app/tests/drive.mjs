@@ -3120,6 +3120,111 @@ scene("a plan photographed in another coach's layout imports as the app's own se
   return "photo read, 2 sections in the app's shape, saved, and undone";
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// T30 and T20, from the coach's side of the screen.
+//
+// "Not saved — this phone's storage is full… enter it again" was shown for T30s that had reached
+// the database: the verdict came from reading the trial back out of a phone running at its 5 MB
+// quota. A real save said nothing at all. And a deleted trial never stayed deleted, because every
+// merge is a union and the club's copy put it straight back.
+//
+// This logs a T30 and a T20 against a database that keeps what it is sent, checks each one says
+// it was saved, that both are in the club's copy as t30/t20 and still there after a reload from
+// the club's copy alone; then that a refused save says so without telling the coach to type it
+// again; then that a deleted trial stays deleted through a push and a pull.
+// ---------------------------------------------------------------------------------------------
+scene("a T30 and a T20 reach the club's copy, say so, and a deleted one stays deleted", async (browser) => {
+  const ctx = await browser.newContext({ viewport: { width: 430, height: 950 } });
+  const page = await ctx.newPage();
+  const problems = []; page.on("pageerror", (e) => problems.push(String(e.message)));
+  const SERVER = { vx_tpace: { r23: [{ date: "2026-09-10", type: "t30", dist: 1650, sec: 1800, tpace100: 109.09 }] } };
+  let refuse = false;
+  await page.route("**/rest/v1/**", async (r) => {
+    const req = r.request(), m = req.method(), url = new URL(req.url()), t = url.pathname.split("/rest/v1/")[1];
+    if (m !== "GET" && m !== "HEAD") {
+      let rows = []; try { rows = JSON.parse(req.postData() || "[]"); } catch {}
+      const isTp = t === "club_state" && (Array.isArray(rows) ? rows : [rows]).some((x) => x && x.key === "vx_tpace");
+      if (isTp && refuse) return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "server busy" }) });
+      (Array.isArray(rows) ? rows : [rows]).forEach((row) => { if (t === "club_state" && row && row.key === "vx_tpace")
+        SERVER.vx_tpace = typeof row.value === "string" ? JSON.parse(row.value) : row.value; });
+      return r.fulfill({ status: 201, contentType: "application/json", body: "[]" });
+    }
+    if (t === "club_state") {
+      const k = (url.searchParams.get("key") || "").replace(/^eq\./, "");
+      const inList = /^in\.\((.*)\)$/.exec(k); const want = inList ? inList[1].split(",") : (k ? [k] : null);
+      const rows = Object.entries(SERVER).filter(([kk]) => !want || want.includes(kk)).map(([key, value]) => ({ key, value, updated_at: new Date().toISOString() }));
+      return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+    }
+    r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("vx_session", JSON.stringify({ type: "staff", id: "ahmed" }));
+    localStorage.setItem("vx_auth", JSON.stringify({ token: "drive-fake", refresh: "drive-fake", exp: Date.now() + 3600000 }));
+    localStorage.removeItem("vx_nav");
+  });
+  await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(3500);
+  const types = () => JSON.stringify((SERVER.vx_tpace.r23 || []).map((x) => x.type + ":" + x.dist).sort());
+  const log = (type, dist) => page.evaluate(`(async () => { const a = ${APP};
+    a.setState({ tpaceSwId: "r23", tpaceType: ${JSON.stringify(type)}, tpaceDist: ${JSON.stringify(dist)} });
+    await new Promise(r => setTimeout(r, 30)); a.tpaceLog("r23");
+    await new Promise(r => setTimeout(r, 1500)); return { ok: a.state.tpaceOk, err: a.state.tpaceErr }; })()`);
+
+  const t30 = await log("t30", "1725");
+  eq(/Saved to the club/.test(t30.ok) && /T30/.test(t30.ok), true, "a T30 that reached the club did not say so: " + JSON.stringify(t30));
+  const t20 = await log("t20", "1180");
+  eq(/Saved to the club/.test(t20.ok) && /T20/.test(t20.ok), true, "a T20 that reached the club did not say so: " + JSON.stringify(t20));
+  eq(types(), JSON.stringify(["t20:1180", "t30:1650", "t30:1725"]), "the club's copy is not the three trials, as T30/T20");
+
+  // A refused save is said, and the coach is not told to type it again.
+  refuse = true;
+  const bad = await log("t30", "1700");
+  eq(/not yet/i.test(bad.err) && /do not enter it again/i.test(bad.err), true, "a refused save was not reported honestly: " + JSON.stringify(bad));
+  refuse = false;
+
+  // Delete the 1725 T30 and make sure the merge does not bring it back.
+  await page.evaluate(`(() => { const a = ${APP}; const i = a.tpaceTests.r23.findIndex(t => t.type === "t30" && t.dist === 1725); a.tpaceDelete("r23", i); })()`);
+  await page.waitForTimeout(1500);
+  eq(/t30:1725/.test(types()), false, "a deleted T30 came back in the club's copy: " + types());
+
+  // Reload from the club's copy alone.
+  await page.evaluate(() => { localStorage.removeItem("vx_tpace"); localStorage.removeItem("__vxprev_vx_tpace"); });
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForTimeout(3500);
+  const after = await page.evaluate(`(() => JSON.stringify(((${APP}).tpaceTests.r23 || []).map(t => t.type + ":" + t.dist).sort()))()`);
+  eq(/t20:1180/.test(after) && /t30:1650/.test(after) && /t30:1700/.test(after), true, "after a reload the trials are not all there: " + after);
+  eq(/t30:1725/.test(after), false, "the deleted T30 is back after a reload: " + after);
+  eq(problems.join(" | "), "", "the app threw");
+  await ctx.close();
+  return "T30 and T20 saved and confirmed, a refused one reported and then sent, a deleted one stayed deleted";
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// Admin → Settings → Recover lost T-pace tests. Two taps: check (GET) shows what the backups hold
+// that the club does not, restore (POST) carries exactly that count back.
+// ---------------------------------------------------------------------------------------------
+scene("an admin can find and put back T-pace tests the club lost, from the backups", async (browser) => {
+  const page = await openLive(browser);
+  const calls = [];
+  await page.route("**/api/backup/restore-tpace**", (r) => {
+    const req = r.request(); calls.push(req.method() + " " + new URL(req.url()).search);
+    if (!/^Bearer /.test(req.headers()["authorization"] || "")) return r.fulfill({ status: 401, contentType: "application/json", body: "{}" });
+    if (req.method() === "GET") return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      scanned: 40, of: 40, oldest: "backup-2026-11-05.json", count: 3, byType: { t30: 2, t20: 1 }, swimmers: 2, trials: [] }) });
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      restored: 3, count: 3, byType: { t30: 2, t20: 1 }, swimmers: 2, trials: [], undo: "tpace-before-restore-x.json" }) });
+  });
+  await page.evaluate(`(async () => { const a = ${APP}; await a.tpRecoverCheck(); })()`);
+  const found = await page.evaluate(`(() => { const a = ${APP}; return { msg: a.state.tpRecoverMsg, n: a.state.tpRecoverFound && a.state.tpRecoverFound.count }; })()`);
+  eq(found.n, 3); eq(/2 T30 · 1 T20 for 2 swimmers/.test(found.msg), true, found.msg);
+  await page.evaluate(`(async () => { const a = ${APP}; await a.tpRecoverRestore(); })()`);
+  const done = await page.evaluate(`(() => (${APP}).state.tpRecoverMsg)()`);
+  eq(/Put back 3 tests/.test(done), true, done);
+  eq(calls, ["GET ", "POST ?confirm=3"], "the restore must carry exactly the count the check showed");
+  return "found 3 (2 T30, 1 T20), restored with ?confirm=3";
+});
+
 // ---------------------------------------------------------------------------------------------
 const only = process.argv[2];
 await start();

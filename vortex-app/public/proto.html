@@ -1268,18 +1268,28 @@ if ('serviceWorker' in navigator) {
         // Trials carry no id, so two are the same record when every measured field matches.
         var sig=function(t){ return [t&&t.date, t&&t.type, t&&t.sec, t&&t.dist, t&&t.tpace100].join("|"); };
         var out={}, kept=0;
-        Object.keys(mine).forEach(function(sw){ out[sw]=(mine[sw]||[]).slice(); });
+        // Deletions travel with the document (see _tpaceApplyDeleted): union both sides' tombstones
+        // and never bring back a trial either side has deleted.
+        var tl=function(d){ return (d && Array.isArray(d.__deleted)) ? d.__deleted.filter(function(x){ return typeof x==="string"; }) : []; };
+        var tomb={}; tl(mine).concat(tl(theirs)).forEach(function(x){ tomb[x]=true; });
+        var tombN=Object.keys(tomb).length, mineTombN=tl(mine).length;
+        Object.keys(mine).forEach(function(sw){ if(sw!=="__deleted") out[sw]=(mine[sw]||[]).slice(); });
         Object.keys(theirs).forEach(function(sw){
-          var t=theirs[sw]||[], m=out[sw]||[];
+          if(sw==="__deleted") return;
+          var t=(theirs[sw]||[]), m=out[sw]||[];
           if(!Array.isArray(t)) return;
+          t=t.filter(function(r){ return r && typeof r==="object" && !tomb[sw+"|"+sig(r)]; });
           var have={}; m.forEach(function(r){ have[sig(r)]=true; });
           var unseen=t.filter(function(r){ return r && !have[sig(r)]; });
           if(unseen.length){ kept+=unseen.length;
             out[sw]=m.concat(unseen).sort(function(a,b){
               return String((b||{}).date||"").localeCompare(String((a||{}).date||"")); }); }
         });
-        if(!kept) return v;
-        try{ console.info("vx vx_tpace: keeping "+kept+" trial(s) this device had not heard about"); }catch(e){}
+        if(tombN){ out.__deleted=Object.keys(tomb).slice(-2000);
+          Object.keys(out).forEach(function(sw){ if(sw!=="__deleted" && Array.isArray(out[sw]))
+            out[sw]=out[sw].filter(function(r){ return !(r && typeof r==="object" && tomb[sw+"|"+sig(r)]); }); }); }
+        if(!kept && tombN===mineTombN) return v;
+        if(kept){ try{ console.info("vx vx_tpace: keeping "+kept+" trial(s) this device had not heard about"); }catch(e){} }
         return JSON.stringify(out);
       })
       .catch(function(){ return v; });   // unreadable: send what we have, which is today's behaviour
@@ -5321,6 +5331,7 @@ if ('serviceWorker' in navigator) {
                             <input value="{{ tpaceTime }}" oninput="{{ onTpaceTime }}" placeholder="Time e.g. 14:32.50" style="width:100%;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:11px 12px;font-family:var(--font-mono);font-size:14px;color:#0C1116;outline:none;box-sizing:border-box">
                           </sc-if>
                           <sc-if value="{{ tpaceErrShow }}" hint-placeholder-val="{{ false }}"><p style="margin:7px 2px 0;font-size:11.5px;color:#B42318;font-weight:600">{{ tpaceErr }}</p></sc-if>
+                          <sc-if value="{{ tpaceOkShow }}" hint-placeholder-val="{{ false }}"><p style="margin:7px 2px 0;font-size:11.5px;color:#0C7A4F;font-weight:700">{{ tpaceOk }}</p></sc-if>
                           <button onclick="{{ onTpaceLog }}" style="width:100%;margin-top:10px;background:var(--vx-blue);color:#fff;border:none;border-radius:11px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer">Save trial &amp; compute T-pace</button>
                         </div>
                         <sc-if value="{{ tpAnalysisShow }}" hint-placeholder-val="{{ true }}">
@@ -8629,6 +8640,15 @@ if ('serviceWorker' in navigator) {
                         <button onclick="{{ onForceSync }}" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:#0A0F1A;color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:12.5px;cursor:pointer"><i data-lucide="cloud-upload" style="width:16px;height:16px"></i>Sync now to database</button>
                         <sc-if value="{{ syncMsgShow }}" hint-placeholder-val="{{ false }}"><p style="margin:9px 2px 0;font-size:11.5px;font-weight:600;color:{{ syncMsgColor }}">{{ syncMsg }}</p></sc-if>
                       </div>
+                      <sc-if value="{{ tpRecoverShow }}" hint-placeholder-val="{{ false }}">
+                      <div style="background:#fff;border:1px solid #E5E9F0;border-radius:16px;padding:15px;box-shadow:0 2px 7px rgba(11,20,40,.05)">
+                        <p style="margin:0 0 4px;font-size:13px;font-weight:700;color:#0C1116">Recover lost T-pace tests</p>
+                        <p style="margin:0 0 10px;font-size:11.5px;color:#7A8296;line-height:1.4">Reads every nightly backup for 1000 m, 400 m, T30 and T20 trials the club no longer has, and puts them back. It only adds tests — none of today’s records are changed — and keeps an undo copy first.</p>
+                        <button onclick="{{ onTpRecoverCheck }}" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue);color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer"><i data-lucide="history" style="width:16px;height:16px"></i> {{ tpRecoverCheckLabel }}</button>
+                        <sc-if value="{{ tpRecoverMsgShow }}" hint-placeholder-val="{{ false }}"><p style="margin:9px 2px 0;font-size:11.5px;font-weight:600;line-height:1.45;color:{{ tpRecoverMsgColor }}">{{ tpRecoverMsg }}</p></sc-if>
+                        <sc-if value="{{ tpRecoverCanRestore }}" hint-placeholder-val="{{ false }}"><button onclick="{{ onTpRecoverRestore }}" style="width:100%;margin-top:9px;display:flex;align-items:center;justify-content:center;gap:8px;background:#0C7A4F;color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer"><i data-lucide="rotate-ccw" style="width:16px;height:16px"></i> {{ tpRecoverRestoreLabel }}</button></sc-if>
+                      </div>
+                      </sc-if>
                       <div style="background:#fff;border:1px solid #E5E9F0;border-radius:16px;padding:15px;box-shadow:0 2px 7px rgba(11,20,40,.05)">
                         <p style="margin:0 0 4px;font-size:13px;font-weight:700;color:#0C1116">About this club</p>
                         <p style="margin:0;font-size:12px;color:#3A4152;line-height:1.7">Vortex SC · 9 squads · {{ swimmerTotal }} swimmers · {{ meetTotal }} meets on record</p>
@@ -9528,7 +9548,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14d';
+const VX_BUILD='2026-12-14e';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -14865,38 +14885,80 @@ class Component extends DCLogic {
     if(!(t100>0)) return [];
     return this.TPACE_LADDER.map(d=>({ label:d+'m', time:this.fmt(+((t100*d)/100).toFixed(2)) }));
   }
+  // Logging a trial.
+  //
+  // "Not saved — this phone's storage is full… enter it again" was shown on the club's phones for
+  // T30s that HAD reached the database. The verdict came from reading the trial back out of the
+  // phone's own storage, and these phones run within a few kilobytes of their 5 MB quota (the
+  // roster alone is 2.3 MB), so the local copy often could not be kept — while the write to the
+  // club, which never depended on it, went through. Coaches were told a saved test was lost and
+  // typed it in again. A real save, meanwhile, said nothing at all: the box just emptied.
+  //
+  // So the answer now comes from the database's own reply to this exact write, and it is always
+  // said, in green or in red. The trial is in memory and on screen either way; a write that did
+  // not land is queued and sent again the moment the device can, which is what the message says.
   tpaceLog(swId){ const S=this.state;
-    if(!swId) return this.setState({tpaceErr:'Pick a swimmer first.'});
+    if(!swId) return this.setState({tpaceErr:'Pick a swimmer first.', tpaceOk:''});
     const fixed=this.tpaceFixed(S.tpaceType);
+    let rec;
     if(fixed){
       const dist=parseFloat((S.tpaceDist||'').trim().replace(/[^0-9.]/g,''));
-      if(!isFinite(dist) || dist<=0) return this.setState({tpaceErr:'Enter the distance swum in metres, e.g. '+fixed.eg+'.'});
-      if(dist<fixed.min || dist>fixed.max) return this.setState({tpaceErr:'That does not look like a '+fixed.mins+'-minute distance. Enter total metres swum, between '+fixed.min+' and '+fixed.max+'.'});
+      if(!isFinite(dist) || dist<=0) return this.setState({tpaceErr:'Enter the distance swum in metres, e.g. '+fixed.eg+'.', tpaceOk:''});
+      if(dist<fixed.min || dist>fixed.max) return this.setState({tpaceErr:'That does not look like a '+fixed.mins+'-minute distance. Enter total metres swum, between '+fixed.min+' and '+fixed.max+'.', tpaceOk:''});
       const t100=this.tpaceComputeFixed(S.tpaceType, dist);
-      const rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, dist:+dist.toFixed(1), sec:fixed.sec, tpace100:+t100.toFixed(2)};
-      this.tpaceTests={...this.tpaceTests, [swId]:[rec, ...(this.tpaceTests[swId]||[])]};
-      this._saveJSON('vx_tpace', this.tpaceTests);
-      const bad=this._tpaceSaveProblem(swId, rec);
-      // The distance stays in the box when it did not land, so the coach can try again without
-      // reading it off a lap counter a second time.
-      return this.setState(bad ? {tpaceErr:bad} : {tpaceDist:'', tpaceErr:''});
+      rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, dist:+dist.toFixed(1), sec:fixed.sec, tpace100:+t100.toFixed(2)};
+    } else {
+      const sec=this.parseTimeStr(S.tpaceTime);
+      if(sec==null || sec<=0) return this.setState({tpaceErr:'Enter a valid time, e.g. 14:32.50', tpaceOk:''});
+      const t100=this.tpaceCompute(S.tpaceType, sec);
+      rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, sec:+sec.toFixed(2), tpace100:+t100.toFixed(2)};
     }
-    const sec=this.parseTimeStr(S.tpaceTime);
-    if(sec==null || sec<=0) return this.setState({tpaceErr:'Enter a valid time, e.g. 14:32.50'});
-    const t100=this.tpaceCompute(S.tpaceType, sec);
-    const rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, sec:+sec.toFixed(2), tpace100:+t100.toFixed(2)};
-    const list=[rec, ...(this.tpaceTests[swId]||[])];
-    this.tpaceTests={...this.tpaceTests, [swId]:list};
+    // Logging a trial that was deleted earlier today brings it back: the coach means it.
+    const del=this._tpDeleted(this.tpaceTests).filter(x=>x!==swId+'|'+this._tpSig(rec));
+    const next={...this.tpaceTests, [swId]:[rec, ...(this.tpaceTests[swId]||[]).filter(r=>this._tpSig(r)!==this._tpSig(rec))]};
+    if(del.length) next.__deleted=del; else delete next.__deleted;
+    this.tpaceTests=next;
     this._saveJSON('vx_tpace', this.tpaceTests);
-    const bad=this._tpaceSaveProblem(swId, rec);
-    this.setState(bad ? {tpaceErr:bad} : {tpaceTime:'', tpaceErr:''});
+    const L=this.tpaceTestLabels(rec);
+    const what=L.typeLabel+' · '+L.valueLabel+' · T-pace '+this.fmt(rec.tpace100)+'/100';
+    this.setState({tpaceDist:'', tpaceTime:'', tpaceErr:'', tpaceOk:'Saving '+what+'…'});
+    this._tpaceReportSave(swId, rec, what);
+  }
+  async _tpaceReportSave(swId, rec, what){
+    const p=window.__vxLastPush && window.__vxLastPush['vx_tpace'];
+    let res=null;
+    try{ res = p ? await Promise.race([p, new Promise(r=>setTimeout(()=>r({pending:true}), 20000))]) : null; }catch(e){ res=null; }
+    // The screen may have moved on to another swimmer; only speak about the one still open.
+    if(this.state.tpaceSwId!==swId) return;
+    if(res && res.ok) return this.setState({tpaceOk:'✓ Saved to the club — '+what, tpaceErr:''});
+    if(res && res.pending) return this.setState({tpaceOk:'Still sending '+what+' — it stays on this phone and finishes on its own.', tpaceErr:''});
+    let signedIn=true;
+    try{ const w=window.__vxWhyNotSaving && window.__vxWhyNotSaving(); if(w) signedIn=!!w.signedInToDatabase; }catch(e){}
+    if(!signedIn) return this.setState({tpaceOk:'', tpaceErr:'Kept on this phone but NOT yet sent to the club — the database sign-in has expired. Sign in again and it goes up on its own. Do not enter it again.'});
+    const why=(res && res.why) || 'it could not be sent from this device';
+    this.setState({tpaceOk:'', tpaceErr:'Kept on this phone, not yet in the club’s copy: '+why+'. It is sent again automatically — do not enter it again.'});
   }
   // The union of what the club holds and what this device holds, per swimmer, newest first.
   // Trials carry no id, so two records are the same record when every measured field matches —
   // date, test, time and distance. Logging the same test twice on one day is not a thing a coach
   // does by accident, and a duplicate would be visible and deletable; a lost test is neither.
+  // Two records are the same trial when every measured field matches; trials carry no id.
+  _tpSig(r){ return [r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|'); }
+  // Deleting a trial never stuck. Every merge is a union — that is what stops one coach's phone
+  // erasing another's tests — so a trial removed on one phone came straight back from the club's
+  // copy, or from any phone that still had it. A deletion is now recorded as a tombstone in the
+  // same document ("__deleted": ["swId|signature"]), every merge carries the tombstones along, and
+  // a tombstoned trial is dropped wherever it turns up.
+  _tpDeleted(doc){ const d=doc && doc.__deleted; return Array.isArray(d) ? d.filter(x=>typeof x==='string') : []; }
+  _tpaceApplyDeleted(doc){
+    const del=new Set(this._tpDeleted(doc)); const out={};
+    Object.keys(doc||{}).forEach(sw=>{ if(sw==='__deleted') return; const list=doc[sw];
+      out[sw]=Array.isArray(list) ? list.filter(r=>r && typeof r==='object' && !del.has(sw+'|'+this._tpSig(r))) : list; });
+    if(del.size) out.__deleted=[...del].slice(-2000);
+    return out;
+  }
   _tpaceMerged(theirs, mine){
-    const out={...(theirs||{})}, sig=r=>[r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|');
+    const out={...(theirs||{})}, sig=r=>this._tpSig(r);
     let added=0;
     // The copy the pull replaced counts as this device's too, and on the phone that lost the
     // 5 September test it was the only one left: the pull had already written the club's document
@@ -14904,8 +14966,11 @@ class Component extends DCLogic {
     // rescue it. __vxprev_ is the net that was already there — 282 bytes, far inside its 256 KB
     // limit — and nothing was reading it unless the key had vanished entirely, which it had not.
     let prev=null; try{ prev=JSON.parse(localStorage.getItem('__vxprev_vx_tpace')||'null'); }catch(e){}
+    const tomb=new Set([...this._tpDeleted(theirs), ...this._tpDeleted(mine), ...this._tpDeleted(prev)]);
+    const tombBefore=this._tpDeleted(theirs).length;
     [mine, prev].forEach(src=>{ Object.keys(src||{}).forEach(sw=>{
-      const m=(src[sw]||[]), t=(out[sw]||[]);
+      if(sw==='__deleted') return;
+      const m=(src[sw]||[]).filter(r=>r && typeof r==='object' && !tomb.has(sw+'|'+sig(r))), t=(out[sw]||[]);
       const have={}; t.forEach(r=>{ have[sig(r)]=true; });
       const extra=m.filter(r=>r && !have[sig(r)]);
       if(extra.length){ added+=extra.length;
@@ -14914,40 +14979,53 @@ class Component extends DCLogic {
     // Put the union back on the device, so the copy the next pull reads from is the complete one
     // and the trial is not depending on this tab staying open. Only when something was actually
     // rescued — an unconditional save here would push on every pull.
-    if(added) { try{ this._saveJSON('vx_tpace', out); }catch(e){} }
-    return out;
+    if(tomb.size) out.__deleted=[...tomb];
+    const clean=this._tpaceApplyDeleted(out);
+    if(added || tomb.size>tombBefore) { try{ this._saveJSON('vx_tpace', clean); }catch(e){} }
+    return clean;
   }
-  // Did that trial actually get kept anywhere? The screen used to answer yes on the strength of
-  // an in-memory assignment: the analysis card appeared, the field cleared, and on 5 September a
-  // coach logged a T30 three times and watched it vanish on every refresh while the club's
-  // database went sixty-five minutes without a single T-pace write. A full phone and an expired
-  // sign-in both look exactly like a working one until the reload throws the day away.
-  //
-  // So the save is read back, and when it did not land the coach is told which of the two it was
-  // — the only two things that stop a write here, and they need different actions.
-  _tpaceSaveProblem(swId, rec){
-    const sig=r=>[r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|');
-    let onDevice=false;
+  // ---- Recovering T-pace trials from the nightly backups (Admin → Settings) ----
+  // See src/app/api/backup/restore-tpace/route.ts: read every snapshot, offer back what the club's
+  // copy has lost, add only. Two taps on purpose — the second carries the count the first showed.
+  async _tpRecoverCall(method, qs){
+    const tok=(window.__VX_AUTH && window.__VX_AUTH.token)||'';
+    if(!tok) return {error:'Sign in again first — this needs your database sign-in.'};
     try{
-      const raw=localStorage.getItem('vx_tpace');
-      const back=raw?JSON.parse(raw):null;
-      onDevice=!!(back && Array.isArray(back[swId]) && back[swId].some(r=>sig(r)===sig(rec)));
-    }catch(e){ onDevice=false; }
-    if(!onDevice){
-      return 'Not saved — this phone\u2019s storage is full, so the trial could not be kept. '
-           + 'Close some other tabs or clear website data for this site, then enter it again.';
-    }
-    // It is on the device. Whether it reached the club is a separate question, and a trial that
-    // only exists on one phone is one refresh away from the club never seeing it.
-    let signedIn=true;
-    try{ const w=window.__vxWhyNotSaving && window.__vxWhyNotSaving(); if(w) signedIn=!!w.signedInToDatabase; }catch(e){}
-    if(!signedIn){
-      return 'Saved on this phone, but NOT sent to the club \u2014 the database sign-in has expired. '
-           + 'Sign in again and it will go up on its own.';
-    }
-    return '';
+      const r=await fetch('/api/backup/restore-tpace'+(qs||''), {method, headers:{'Authorization':'Bearer '+tok}, cache:'no-store'});
+      const j=await r.json().catch(()=>null);
+      if(!r.ok || !j || j.error) return {error:(j&&j.error)||('HTTP '+r.status), count:j&&j.count};
+      return j;
+    }catch(e){ return {error:'Could not reach the server — check the connection.'}; }
   }
-  tpaceDelete(swId, idx){ const list=(this.tpaceTests[swId]||[]).slice(); list.splice(idx,1); this.tpaceTests={...this.tpaceTests, [swId]:list}; this._saveJSON('vx_tpace', this.tpaceTests); this.forceUpdate(); }
+  _tpRecoverSummary(j){
+    const t=j.byType||{}, part=[['t30','T30'],['t20','T20'],['1000','1000 m'],['400','400 m']].filter(([k])=>t[k]).map(([k,l])=>t[k]+' '+l);
+    return part.join(' · ')+' for '+j.swimmers+' swimmer'+(j.swimmers===1?'':'s');
+  }
+  async tpRecoverCheck(){
+    this.setState({tpRecoverBusy:'check', tpRecoverMsg:'', tpRecoverFound:null});
+    const j=await this._tpRecoverCall('GET');
+    if(j.error) return this.setState({tpRecoverBusy:null, tpRecoverOk:false, tpRecoverMsg:j.error});
+    const cover='Read '+j.scanned+' of '+j.of+' nightly backups'+(j.oldest?(' (back to '+String(j.oldest).replace(/^backup-|\.json$/g,'')+')'):'')+'.';
+    if(!j.count) return this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:null,
+      tpRecoverMsg:cover+' Nothing is missing — every test in the backups is in the club\u2019s record.'});
+    this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:j,
+      tpRecoverMsg:cover+' Found '+j.count+' test'+(j.count===1?'':'s')+' the club no longer has: '+this._tpRecoverSummary(j)+'.'});
+  }
+  async tpRecoverRestore(){
+    const f=this.state.tpRecoverFound; if(!f || !f.count) return;
+    this.setState({tpRecoverBusy:'restore'});
+    const j=await this._tpRecoverCall('POST', '?confirm='+f.count);
+    if(j.error) return this.setState({tpRecoverBusy:null, tpRecoverOk:false, tpRecoverFound:null,
+      tpRecoverMsg:j.error+(j.count!=null?' ('+j.count+' now)':'')});
+    // Pull straight away so this device shows them; every other device picks them up on its own.
+    try{ this._refetchAll && this._refetchAll(); }catch(e){}
+    this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:null,
+      tpRecoverMsg:'\u2713 Put back '+j.restored+' test'+(j.restored===1?'':'s')+' ('+this._tpRecoverSummary(j)+'). They show on the T-Pace and Boards screens on every device.'});
+  }
+  tpaceDelete(swId, idx){ const list=(this.tpaceTests[swId]||[]).slice(); const gone=list.splice(idx,1)[0];
+    const del=this._tpDeleted(this.tpaceTests); if(gone) del.push(swId+'|'+this._tpSig(gone));
+    this.tpaceTests={...this.tpaceTests, [swId]:list, __deleted:[...new Set(del)]};
+    this._saveJSON('vx_tpace', this.tpaceTests); this.forceUpdate(); }
   _swMeta(swId){ const base=this.swimmerMeta[swId] || {sponsored:false, docs:{birth:false, id:false, medical:false}, inbody:[]};
     // Sponsorship comes from the swimmer_sponsors table, cached in sponsoredMap. Reading code
     // keeps using meta.sponsored unchanged.
@@ -23810,7 +23888,7 @@ class Component extends DCLogic {
         lastLabel: lastL ? (lastL.typeLabel+' · '+lastL.valueLabel+' · T-pace '+this.fmt(last.tpace100)+'/100') : 'No test logged yet',
         dueLabel: due ? (last?'Retest due':'Test now') : (42-daysSince)+'d to retest',
         dueBg: due?'#FBE4E4':'#DCF5EA', dueFg: due?'#B42318':'#0C7A4F',
-        onSelect:()=>this.setState({tpaceSwId:sw.id, tpaceErr:''}) };
+        onSelect:()=>this.setState({tpaceSwId:sw.id, tpaceErr:'', tpaceOk:''}) };
     });
     const tpSel = tpRoster.find(sw=>sw.id===S.tpaceSwId) || null;
     const tpSelTests=(tpSel ? (this.tpaceTests[tpSel.id]||[]) : []).map((t,i)=>{ const L=this.tpaceTestLabels(t); return {
@@ -26989,6 +27067,13 @@ class Component extends DCLogic {
       famNothingPosted: this._meetsSplit().upcoming.length===0
         && this._campsSplit().upcoming.length===0,
       onApiKeyCheck:()=>this.settingsCheckKey(),
+      tpRecoverShow: this._isFullAccess(),
+      tpRecoverCheckLabel: S.tpRecoverBusy==='check' ? 'Reading the backups\u2026 (up to a minute)' : 'Check the backups',
+      onTpRecoverCheck: ()=>{ if(!S.tpRecoverBusy) this.tpRecoverCheck(); },
+      tpRecoverMsg: S.tpRecoverMsg||'', tpRecoverMsgShow: !!S.tpRecoverMsg, tpRecoverMsgColor: S.tpRecoverOk===false ? '#B42318' : '#0C7A4F',
+      tpRecoverCanRestore: !!(S.tpRecoverFound && S.tpRecoverFound.count>0) && !S.tpRecoverBusy,
+      tpRecoverRestoreLabel: S.tpRecoverBusy==='restore' ? 'Putting them back\u2026' : ('Put back '+((S.tpRecoverFound&&S.tpRecoverFound.count)||0)+' test'+(((S.tpRecoverFound&&S.tpRecoverFound.count)===1)?'':'s')),
+      onTpRecoverRestore: ()=>{ if(!S.tpRecoverBusy) this.tpRecoverRestore(); },
       settingsMsg:S.settingsMsg, settingsMsgColor, settingsMsgShow:!!S.settingsMsg, swimmerTotal, meetTotal:this.allMeets().length, onSettingsReset:()=>this.settingsReset(),
       onForceSync:()=>this.forceSyncNow(), syncMsg:S.syncMsg||'', syncMsgShow:!!S.syncMsg, syncMsgColor:S.syncMsgColor||'#0C7A4F',
       onDbTest:()=>this.dbSelfTest(), dbTestMsg:S.dbTestMsg||'', dbTestShow:!!S.dbTestMsg, dbTestColor:S.dbTestColor||'#7A8296',
@@ -27434,7 +27519,7 @@ class Component extends DCLogic {
       tpFixedHead, tpFixedNote, tpFixedPlaceholder,
       tpaceDist:S.tpaceDist, onTpaceDist:(e)=>this.setState({tpaceDist:e.target.value}),
       tpFixedPreview, tpFixedPreviewShow: !!tpFixedPreview, tpFixedPreviewPaces,
-      tpaceTime:S.tpaceTime, onTpaceTime:(e)=>this.setState({tpaceTime:e.target.value}), tpaceErr:S.tpaceErr, tpaceErrShow:!!S.tpaceErr,
+      tpaceTime:S.tpaceTime, onTpaceTime:(e)=>this.setState({tpaceTime:e.target.value}), tpaceErr:S.tpaceErr, tpaceErrShow:!!S.tpaceErr, tpaceOk:S.tpaceOk||'', tpaceOkShow:!!S.tpaceOk && !S.tpaceErr,
       onTpaceLog: tpSel?()=>this.tpaceLog(tpSel.id):()=>this.setState({tpaceErr:'Pick a swimmer first.'}),
       onTpaceBack:()=>this.setState({tpaceSwId:null}),
       tpSelTests,
