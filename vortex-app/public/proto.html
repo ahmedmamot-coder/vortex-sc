@@ -7839,7 +7839,7 @@ if ('serviceWorker' in navigator) {
                     <div style="display:flex;flex-direction:column;gap:11px">
                       <button onclick="{{ onMeetImportToggle }}" style="display:flex;align-items:center;gap:11px;background:#0A0F1A;color:#fff;border:none;border-radius:15px;padding:14px;cursor:pointer;font-family:inherit;text-align:left">
                         <span style="width:38px;height:38px;flex:none;border-radius:11px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center"><i data-lucide="upload" style="width:18px;height:18px"></i></span>
-                        <span style="flex:1"><span style="display:block;font-weight:700;font-size:13.5px">Import Hy-Tek results</span><span style="display:block;font-size:11.5px;opacity:.6;margin-top:1px">Paste text, or upload a PDF / Hy-Tek .hy3 / results .zip — merges swimmers &amp; PBs</span></span>
+                        <span style="flex:1"><span style="display:block;font-weight:700;font-size:13.5px">Import Hy-Tek results</span><span style="display:block;font-size:11.5px;opacity:.6;margin-top:1px">Paste text, or upload a PDF / Hy-Tek .hy3 / .cl2 / results .zip — merges swimmers &amp; PBs</span></span>
                         <i data-vx-icon="{{ meetImportChevron }}" style="width:18px;height:18px;opacity:.5"></i>
                       </button>
 
@@ -7847,7 +7847,7 @@ if ('serviceWorker' in navigator) {
                         <div style="background:#fff;border:1px solid #E5E9F0;border-radius:15px;padding:14px;box-shadow:0 2px 7px rgba(11,20,40,.05);display:flex;flex-direction:column;gap:9px">
                           <p style="margin:0 2px;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#9AA2B4;font-weight:700">Paste Hy-Tek text</p>
                           <textarea value="{{ meetImportText }}" oninput="{{ onMeetImportText }}" placeholder="Paste Hy-Tek Team Manager export text here…" style="width:100%;height:110px;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:10px;font-family:var(--font-mono);font-size:11.5px;color:#0C1116;outline:none;resize:vertical;box-sizing:border-box"></textarea>
-                          <p style="margin:6px 2px 0;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#9AA2B4;font-weight:700">Or upload a PDF</p>
+                          <p style="margin:6px 2px 0;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#9AA2B4;font-weight:700">Or upload a Hy-Tek file</p>
                           <input id="vx-hytek-pdf-input" type="file" accept="application/pdf,.hy3,.cl2,.sd3,.zip,.txt" onchange="{{ onHytekPdfChange }}" style="display:none">
                           <button onclick="{{ onHytekPdfClick }}" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:1.5px dashed var(--vx-blue);border-radius:10px;padding:14px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="file-up" style="width:16px;height:16px"></i> {{ hytekPdfLabel }}</button>
                           <button onclick="{{ onMeetImportPreview }}" style="background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:none;border-radius:10px;padding:10px;font-family:inherit;font-weight:700;font-size:12.5px;cursor:pointer">Preview import</button>
@@ -9515,7 +9515,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-11-09d';
+const VX_BUILD='2026-12-14a';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -9818,7 +9818,7 @@ class Component extends DCLogic {
       meetImportOpen:false, meetImportText:'', meetImportPreview:null, meetImportBusy:false, meetExpanded:null, meetEventsEditIdx:null,
       meetCutsEditName:null, meetEditUploading:false, meetsDoneOpen:false,
       campForm:{}, campFormOpen:false, campsDoneOpen:false, campErr:'',
-      hytekMode:'paste', hytekPdfBusy:false, hytekPdfLabel:'Choose a Hy-Tek file (PDF, .hy3 or .zip)\u2026',
+      hytekMode:'paste', hytekPdfBusy:false, hytekPdfLabel:'Choose a Hy-Tek file (PDF, .hy3, .cl2 or .zip)\u2026',
       calOpen:false, calName:'', calLocation:'', calDate:'', calCourse:'LCM', calErr:'',
       meetEditName:null, meetEditDraft:null, meetEditErr:'',
       meetsMsg:'', meetsMsgOk:false,
@@ -20016,6 +20016,53 @@ class Component extends DCLogic {
     return r ? this._legChips({event:pb.event, sec, splits:r.splits}) : [];
   }
   _legFmt(t){ if(t<60) return t.toFixed(2); const m=Math.floor(t/60), s=t-m*60; return m+':'+(s<10?'0':'')+s.toFixed(2); }
+  // Hy-Tek writes names in Windows-1252 (D\u2019mello arrives as byte 0x92). Read as UTF-8 when the
+  // file is valid UTF-8, otherwise as Windows-1252, so one odd name never garbles the file.
+  async _readHyText(file){
+    const buf=await file.arrayBuffer();
+    try{ return new TextDecoder('utf-8',{fatal:true}).decode(buf); }
+    catch(e){ try{ return new TextDecoder('windows-1252').decode(buf); }catch(e2){ return new TextDecoder().decode(buf); } }
+  }
+  // SDIF (.cl2 / .sd3), the other file Hy-Tek Meet Manager exports with every results zip.
+  _looksSdif(txt){ return /(^|\n)A0\d/.test(txt) && /(^|\n)D0\d/.test(txt); }
+  meetParseSdif(txt){
+    // Fixed-width, 1-based columns per the SDIF v3 spec:
+    //   B1 meet name 12–41 · C1 team code 12–17, name 18–47 · D0 one individual swim:
+    //   name 12–39 ("Last, First"), birth date 56–63, age 64–65, sex 66, distance 68–71,
+    //   stroke 72 (1 free, 2 back, 3 breast, 4 fly, 5 IM), swim date 81–88, finals time 116–123,
+    //   course 124, finals place 136–138; prelim time 98–105 when there was no final.
+    const col=(l,a,b)=>l.slice(a-1,b);
+    const STROKE={'1':'Free','2':'Back','3':'Breast','4':'Fly','5':'IM'};
+    const toSec=(t)=>{ t=String(t||'').trim(); if(!/^[0-9:.]+$/.test(t)) return NaN;
+      const p=t.split(':'); return p.length===2 ? parseInt(p[0],10)*60+parseFloat(p[1]) : parseFloat(t); };
+    const mkdate=(s)=>{ if(!/^\d{8}$/.test(s||'')) return ''; return parseInt(s.slice(0,2),10)+'/'+parseInt(s.slice(2,4),10)+'/'+s.slice(4); };
+    let meetName='Imported meet', team=null; const byKey=new Map(), swimmers=[];
+    for(const raw of (txt||'').split('\n')){
+      const l=raw.replace(/\r$/,''); const code=l.slice(0,2);
+      if(code==='B1'){ const nm=col(l,12,41).trim(); if(nm) meetName=nm; }
+      else if(code==='C1'){ team={code:col(l,12,17).trim(), name:col(l,18,47).trim()}; }
+      else if(code==='D0'){
+        const full=col(l,12,39).trim(); const ci=full.indexOf(',');
+        const last=(ci>=0?full.slice(0,ci):full).trim(); let first=(ci>=0?full.slice(ci+1):'').trim();
+        first=first.replace(/\s+[A-Z]$/,'');            // a trailing middle initial
+        const bd=col(l,56,63).trim(); let dob='';
+        if(/^\d{8}$/.test(bd)){ const mm=bd.slice(0,2), dd=bd.slice(2,4), yy=bd.slice(4); const t=new Date(yy+'-'+mm+'-'+dd+'T00:00:00');
+          if(!isNaN(t) && t.getFullYear()===+yy && t.getMonth()+1===+mm && t.getDate()===+dd && +yy>1940 && +yy<=new Date().getFullYear()) dob=yy+'-'+mm+'-'+dd; }
+        const age=parseInt(col(l,64,65),10)||0, gender=col(l,66,66)==='F'?'G':'B';
+        const key=(team?team.code:'')+'|'+last+'|'+first+'|'+bd;
+        let cur=byKey.get(key);
+        if(!cur){ cur={name:(first+' '+last).trim(), first, last, age, dob, gender, team, results:[]}; byKey.set(key,cur); swimmers.push(cur); }
+        const dist=parseInt(col(l,68,71),10), stroke=STROKE[col(l,72,72)]||null;
+        let tm=col(l,116,123).trim(), course=col(l,124,124).trim();
+        if(!/^[0-9:.]+$/.test(tm)){ tm=col(l,98,105).trim(); course=col(l,106,106).trim(); }
+        const sec=toSec(tm); const pl=parseInt(col(l,136,138),10);
+        const valid = !isNaN(sec) && sec>0 && stroke!=null && !isNaN(dist) && sec >= dist*0.38;
+        if(valid) cur.results.push({date:mkdate(col(l,81,88).trim()), meet:meetName, sec:+sec.toFixed(2), timeStr:tm,
+          course:(/^[LSY]$/.test(course)?course:'L'), dist, stroke, place:(pl>0&&pl<1000)?pl:null, relay:false, valid:true});
+      }
+    }
+    return swimmers;
+  }
   _looksHy3(txt){ return /(^|\n)A1\d/.test(txt) && /(^|\n)D1[MF ]/.test(txt) || /(^|\n)E2[MF ] /.test(txt); }
   _readHyZip(file){
     return new Promise(async (resolve,reject)=>{
@@ -20026,7 +20073,9 @@ class Component extends DCLogic {
         zip.forEach((p,e)=>{ if(p.toLowerCase().endsWith('.hy3')) target=e; });
         if(!target) zip.forEach((p,e)=>{ const q=p.toLowerCase(); if(!target && (q.endsWith('.cl2')||q.endsWith('.sd3'))) target=e; });
         if(!target) return reject(new Error('No Hy-Tek results file (.hy3) found inside the zip'));
-        resolve(await target.async('string'));
+        const bytes=await target.async('uint8array');
+        let out; try{ out=new TextDecoder('utf-8',{fatal:true}).decode(bytes); }catch(e){ out=new TextDecoder('windows-1252').decode(bytes); }
+        resolve(out);
       }catch(err){ reject(err); }
     });
   }
@@ -20090,9 +20139,19 @@ class Component extends DCLogic {
     out.sort((a,b)=>a.sec-b.sec);
     return out;
   }
-  meetImportPreview(){
-    const txt=this.state.meetImportText||'';
-    const all = this._looksHy3(txt) ? this.meetParseHy3(txt) : this.meetParseHytek(txt);
+  meetImportPreview(fileText){
+    // A file's text is handed in directly and also kept on the instance, never only in state.
+    // It used to go into meetImportText — the paste box — and the preview read it back from
+    // state: a 2 MB results file pushed through a controlled textarea, read back before the
+    // update had landed. On the club's own iPads and the desktop browser the box came back empty,
+    // so a perfectly good Hy-Tek file previewed as "0 Vortex swimmers in the file".
+    if(typeof fileText==='string') this._hytekFile={text:fileText};
+    const pasted=this.state.meetImportText||'';
+    const txt = (typeof fileText==='string') ? fileText
+      : (pasted.trim() ? pasted : ((this._hytekFile && this._hytekFile.text) || ''));
+    const all = this._looksHy3(txt) ? this.meetParseHy3(txt)
+      : this._looksSdif(txt) ? this.meetParseSdif(txt)
+      : this.meetParseHytek(txt);
     const parsed=all.filter(p=>this._isOurTeam(p.team));
     const otherClub=all.length-parsed.length;
     const flat=this.allSwimmersFlat();
@@ -20169,7 +20228,8 @@ class Component extends DCLogic {
     this.persistRosterEdits();
     try{ this.audit('meet.import', (prev.parsed[0]&&prev.parsed[0].results[0]&&prev.parsed[0].results[0].meet)||'meet',
       {swimmers:merged, unmatched:(prev.unmatched||[]).length, otherClub:prev.otherClub||0}); }catch(e){}
-    this.setState({meetImportOpen:false, meetImportText:'', meetImportPreview:null,
+    this._hytekFile=null;
+    this.setState({meetImportOpen:false, meetImportText:'', meetImportPreview:null, hytekPdfLabel:'Choose a Hy-Tek file (PDF, .hy3, .cl2 or .zip)\u2026',
       settingsMsg: 'Imported ✓ · '+merged+' swimmer'+(merged===1?'':'s')
         +(dobFilled ? (' · '+dobFilled+' date'+(dobFilled===1?'':'s')+' of birth filled in from the file') : '')
         +((prev.unmatched||[]).length ? (' · '+prev.unmatched.length+' not on the roster, skipped') : '')});
@@ -20209,14 +20269,14 @@ class Component extends DCLogic {
       if(ext==='zip'){
         const text=await this._readHyZip(file);
         if(!text.trim()) throw new Error('The zip had no readable results file');
-        this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:text});
-        this.meetImportPreview(); return;
+        this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:'', meetImportOpen:true});
+        this.meetImportPreview(text); return;
       }
       if(ext==='hy3'||ext==='cl2'||ext==='sd3'||ext==='txt'){
-        const text=await file.text();
+        const text=await this._readHyText(file);
         if(!text.trim()) throw new Error('That file was empty');
-        this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:text});
-        this.meetImportPreview(); return;
+        this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:'', meetImportOpen:true});
+        this.meetImportPreview(text); return;
       }
       if(!window.pdfjsLib) throw new Error('PDF engine unavailable');
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -20237,8 +20297,8 @@ class Component extends DCLogic {
       }
       const text = lines.join('\n');
       if(!text.trim()) throw new Error('No readable text found in this PDF');
-      this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:text});
-      this.meetImportPreview();
+      this.setState({hytekPdfBusy:false, hytekPdfLabel:'Loaded '+file.name+' \u2713', meetImportText:'', meetImportOpen:true});
+      this.meetImportPreview(text);
     } catch(err){
       this.setState({hytekPdfBusy:false, hytekPdfLabel:(err && err.message) || 'Import failed \u2014 try a different PDF'});
     }
@@ -26643,7 +26703,7 @@ class Component extends DCLogic {
       compCourse:S.compCourse||'LCM', onCompCourse:(e)=>this.setState({compCourse:e.target.value}),
       compEventChips: this.EVENT_CATALOG().map(ev=>{ const on=S.compEvents.includes(ev); return {label:ev, onToggle:()=>this.toggleCompEvent(ev), bg:on?'#0C7A4F':'#fff', fg:on?'#fff':'#3A4152', border:on?'#0C7A4F':'#E5E9F0'}; }),
       compErr:S.compErr, compErrShow:!!S.compErr, onCompCreate:()=>this.createCompetition(),
-      meetImportText:S.meetImportText, onMeetImportText:(e)=>this.setState({meetImportText:e.target.value}),
+      meetImportText:S.meetImportText, onMeetImportText:(e)=>{ const v=e.target.value; if(v && v.trim()){ this._hytekFile=null; } this.setState({meetImportText:v}); },
       onMeetImportPreview:()=>this.meetImportPreview(), meetImportHasPreview, meetImportSummary, meetImportUnmatched,onMeetImportConfirm:()=>this.meetImportConfirm(),
       meetEditImported: !!S.meetEditName && !this._isCustomMeet(S.meetEditName),
       meetRowsUpcoming, meetRowsDone, meetsHasUpcoming, meetsHasDone,
