@@ -14450,5 +14450,41 @@ describe("recovering lost T-pace trials from the nightly backups", () => {
   });
 });
 
+
+// A coach's own sheet, "Vortex_BB1_W1_S1_Mon14.pdf", as the PDF engine gives it to the
+// phone (tests/fixtures/coach-sheet-BB1-W1-S1.lines.json was taken from the real file with the app's
+// own _pdfLines). The old reader imported it as 2,150 m with sets for section names.
+describe("the app's own session sheet reads back exactly", () => {
+  const fx = JSON.parse(readFileSync(new URL("./fixtures/coach-sheet-BB1-W1-S1.lines.json", import.meta.url), "utf8"));
+  const body = sourceBetween("  _parseVortexExport(lines, xs){", "  // The on-phone reader for the app's own export");
+  const parse = new Function("lines", "xs", body.slice("  _parseVortexExport(lines, xs){".length, body.lastIndexOf("}")));
+  const out = parse.call({}, fx.lines.slice(), fx.xs.slice());
+
+  it("adds up to the 5,200 m the sheet prints", () => { eq(out.total, 5200); eq(out.title, "EN 2 & SP3"); });
+  it("keeps the sheet's sections, with the 3× bracket as a three-round block", () => {
+    eq(out.sections.map((s) => s.title + (s.rounds > 1 ? " ×" + s.rounds : "")),
+       ["Warm-Up", "Pre-Set", "Main Set ×3", "Main Set (cont.)", "Cool Down"]);
+    eq(out.sections[2].sets.map((s) => s.dist), [300, 100]);
+  });
+  it("reads every set's reps, distance, zone, stroke, type, tools and send-off", () => {
+    const pre = out.sections[1].sets[0];
+    eq([pre.reps, pre.dist, pre.zone, pre.strokes, pre.types, pre.equip, pre.sendoff],
+       [12, 50, "EN1", ["FREE"], ["Drill", "Swim"], ["Snorkel"], "1:05"]);
+    const pull = out.sections[2].sets[1];
+    eq([pull.txt, pull.equip, pull.sendoff], ["no paddles, high elbow", ["Pull buoy", "Snorkel"], "1:50"]);
+    const desc = out.sections[3].sets[0];
+    eq([desc.reps, desc.dist, desc.zone, desc.sendoff], [4, 200, "EN2", "3:20"]);
+  });
+  it("a reading that does not add up to the printed total is refused, not imported", () => {
+    const wrong = fx.lines.map((l) => (l === "5,200" ? "5,300" : l));
+    eq(parse.call({}, wrong, fx.xs.slice()), null);
+  });
+  it("the older reader is held to the same total", () => {
+    const flow = methodSource("handlePdfImport").body;
+    eq(/local && printed && local\.total!==printed/.test(flow), true);
+    eq(flow.indexOf("_parseVortexExport") < flow.indexOf("_parsePlanLinesLocal"), true, "the exact reader goes first");
+  });
+});
+
 await report();
 

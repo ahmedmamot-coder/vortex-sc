@@ -9548,7 +9548,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14e';
+const VX_BUILD='2026-12-14f';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -21922,7 +21922,7 @@ class Component extends DCLogic {
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     const buf = await file.arrayBuffer();
     const doc = await window.pdfjsLib.getDocument({data:buf}).promise;
-    let lines=[];
+    let rows=[];
     for(let i=1;i<=doc.numPages;i++){
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
@@ -21934,7 +21934,8 @@ class Component extends DCLogic {
           if(prevEnd!=null){ const gap=it.x-prevEnd; s += (gap>18) ? '\t' : ' '; }
           s += it.str; prevEnd = it.x + it.w;
         });
-        lines.push(s);
+        // Where the row starts on the page: the only sign of which sets sit inside a "3×" bracket.
+        rows.push({s, x: (curRow.find(it=>String(it.str).trim())||curRow[0]).x});
         curRow=[];
       };
       content.items.forEach(it=>{
@@ -21944,9 +21945,113 @@ class Component extends DCLogic {
       });
       flushRow();
     }
-    lines = lines.map(l=>l.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim()).filter(Boolean);
+    rows = rows.map(r=>({s:r.s.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim(), x:r.x})).filter(r=>r.s);
+    const lines = rows.map(r=>r.s);
+    lines.xs = rows.map(r=>r.x);
     return lines;
   }
+  // The session sheet this app prints today, read back exactly.
+  //
+  // Coach Chafik's "Vortex_BB1_W1_S1_Mon14.pdf" is this app's own sheet: a header with the
+  // session's total ("5,200 METRES"), sections headed "WARM-UP · 600m 6:30 PM", and every set as
+  // a head line ("12×50m 25 drill / 25 swim…"), a details line ("EN1  Stroke: FREE  Type: Drill,
+  // Swim  Tools: Snorkel  @ 1:05"), its clock time and its metres. The reader below was written
+  // for the layout before that one; on this sheet it found 2,150 m of 5,200, named sections after
+  // set descriptions and ran the whole main set and cool-down together into one set.
+  //
+  // A "3×" bracket on the sheet repeats only the sets inside it. Here it wraps two of the main
+  // set's four sets, while this app repeats whole sections — so the bracketed sets become a
+  // section of their own with that many rounds, and the sets after it continue the main set.
+  // Which sets are inside is read from their indent (`xs`, the x of each line's first word).
+  //
+  // Nothing is taken on trust: the metres it reads must add up to the total the sheet itself
+  // prints, or it returns null and the plan goes to the reader that understands any layout.
+  _parseVortexExport(lines, xs){
+    xs = Array.isArray(xs) ? xs : [];
+    const TIME=/^\d{1,2}:\d{2}\s*[AP]M$/i;
+    const SEC=/^([A-Za-z][A-Za-z0-9 \-\/&']*?)\s*·\s*([\d,]+)\s*m(?:\s+\d{1,2}:\d{2}\s*[AP]M)?$/;
+    const HEAD=/^(?:(\d+)\s*[×x]\s*\(\s*(\d+)\s*[×x]\s*(\d+)\s*\)|(\d+)\s*[×x]\s*(\d+)|(\d+))\s*m\b\s*(.*)$/;
+    const isMeta=l=>/(^|\s|\t)(Stroke|Type|Tools|Focus|Rest|Groups|Swimmers):/.test(l) || /^(EN[123]|SP[123]|REC)\b(\t|\s*$)/.test(l);
+    const title=s=>String(s).toLowerCase().replace(/(^|[\s\-\/])([a-z])/g,(m,a,b)=>a+b.toUpperCase());
+    let printed=0, planTitle='';
+    for(let i=0;i<lines.length-1;i++){
+      if(/^metres$/i.test(lines[i+1]) && /^[\d,]+$/.test(lines[i])){ printed=parseInt(lines[i].replace(/,/g,''),10); break; }
+    }
+    // The big title sits between the "SESSION · …" line and the "Coach …" line.
+    const sIdx=lines.findIndex(l=>/^SESSION\s*·/i.test(l));
+    if(sIdx>=0 && lines[sIdx+1] && !/^coach\b/i.test(lines[sIdx+1]) && !TIME.test(lines[sIdx+1])) planTitle=lines[sIdx+1].slice(0,80);
+
+    const sections=[]; let sec=null, set=null, expectTotal=false, seenSection=false;
+    const closeSet=()=>{ if(set && sec){ sec.items.push(set); } set=null; };
+    for(let i=0;i<lines.length;i++){
+      const raw=lines[i], x=xs[i];
+      const sm=raw.match(SEC);
+      if(sm && /[A-Z]{3}/.test(sm[1])){ closeSet(); sec={title:title(sm[1].trim()), printed:parseInt(sm[2].replace(/,/g,''),10), items:[], brackets:[]}; sections.push(sec); seenSection=true; expectTotal=false; continue; }
+      if(!seenSection) continue;
+      if(/^vortex swimming club$/i.test(raw) || /VORTEX SWIMMING CLUB$/.test(raw)) { closeSet(); break; }
+      if(TIME.test(raw)){ expectTotal=true; continue; }
+      const rep=raw.match(/^(\d{1,2})\s*[×x]$/);
+      if(rep){ closeSet(); if(sec) sec.brackets.push(parseInt(rep[1],10)); continue; }
+      if(expectTotal && /^[\d,]+\s*m$/.test(raw)){ expectTotal=false; closeSet(); continue; }
+      if(set && isMeta(raw)){
+        // A total printed on the same row as the details ("…@ 1:50\t100m") is not part of them.
+        let m=raw.replace(/\t[\d,]+\s*m$/,'');
+        const z=m.match(/^(EN[123]|SP[123]|REC)\b/); if(z){ set.zone=z[1]; m=m.slice(z[0].length); }
+        const field=(name)=>{ const r=new RegExp(name+':\\s*(.*?)(?=\\s+(?:Stroke|Type|Tools|Focus|Rest|Groups|Swimmers):|\\s+@\\s*\\d|\\s+HR\\s|\\t|$)'); const f=m.match(r); return f?f[1].trim():''; };
+        const strokes=field('Stroke'); if(strokes) set.strokes=strokes.split('/').map(s=>s.trim().toUpperCase()).filter(s=>['FREE','FLY','BK','BR','IM'].includes(s));
+        if(strokes && /choice|1st|other/i.test(strokes)) set.txt=(set.txt?set.txt+' · ':'')+strokes.split('/').filter(s=>!['FREE','FLY','BK','BR','IM'].includes(s.trim().toUpperCase())).join('/').toLowerCase();
+        const types=field('Type'); if(types) set.types=types.split(',').map(s=>title(s.trim())).filter(s=>['Swim','Drill','Kick','Pull','Scull'].includes(s));
+        if(types && /dive/i.test(types)) set.txt=(set.txt?set.txt+' · ':'')+'dive';
+        const tools=field('Tools'); if(tools) set.equip=tools.split(',').map(s=>s.trim()).map(s=>/^pull ?buoy$/i.test(s)?'Pull buoy':title(s)).filter(s=>['Fins','Paddles','Pull buoy','Kickboard','Snorkel','Band'].includes(s));
+        const focus=field('Focus'); if(focus) set.labels=focus.split(',').map(s=>s.trim()).filter(Boolean);
+        const rest=field('Rest'); if(rest) set.rest=rest;
+        const so=m.match(/@\s*(\d{1,2}:\d{2}|:\d{2})/); if(so) set.sendoff=so[1];
+        const hr=m.match(/HR\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?/); if(hr) set.hr=hr[1]+(hr[2]?'-'+hr[2]:'');
+        continue;
+      }
+      const h=raw.match(HEAD);
+      if(h){
+        closeSet();
+        let reps=1, dist=0, circuit=1;
+        if(h[1]){ circuit=+h[1]; reps=+h[2]; dist=+h[3]; } else if(h[4]){ reps=+h[4]; dist=+h[5]; } else dist=+h[6];
+        let txt=(h[7]||'').trim();
+        const so=txt.match(/^@\s*(\d{1,2}:\d{2}|:\d{2})\s*/); let sendoff='';
+        if(so){ sendoff=so[1]; txt=txt.slice(so[0].length); }
+        set={reps, dist, circuit, txt, equip:[], types:['Swim'], strokes:[], labels:[], zone:'', rest:'', sendoff, hr:'', x};
+        expectTotal=false;
+        continue;
+      }
+      // Anything else inside a set is more of its description (a head line that wrapped).
+      if(set && !isMeta(raw)) set.txt=(set.txt?set.txt+' ':'')+raw;
+    }
+    closeSet();
+    if(!sections.length) return null;
+
+    // Brackets → rounds. The sets inside a bracket are the ones indented past the section's
+    // own sets; one bracket per run of indented sets, in order.
+    const out=[];
+    for(const s of sections){
+      const items=s.items.filter(it=>it.dist>0);
+      if(!items.length) continue;
+      const base=Math.min(...items.map(it=>typeof it.x==='number'?it.x:Infinity));
+      const inside=it=>typeof it.x==='number' && isFinite(base) && it.x>base+8;
+      const runs=[]; let cur=null;
+      items.forEach(it=>{ const k=inside(it); if(!cur || cur.inside!==k){ cur={inside:k, sets:[]}; runs.push(cur); } cur.sets.push(it); });
+      let b=0, part=0;
+      runs.forEach(r=>{
+        let rounds=1; if(r.inside){ rounds=s.brackets[b++]||1; }
+        if(!r.inside && runs.length===1 && s.brackets.length===1 && items.every(it=>!inside(it))) rounds=s.brackets[0];
+        out.push({title: part++ ? s.title+' (cont.)' : s.title, rounds,
+          sets:r.sets.map(it=>{ const o={...it}; delete o.x; if(o.circuit<=1) delete o.circuit; return o; })});
+      });
+    }
+    const secMetres=sec=>sec.sets.reduce((a,st)=>a+st.reps*st.dist*(st.circuit||1),0)*(sec.rounds||1);
+    const total=out.reduce((a,sec)=>a+secMetres(sec),0);
+    // The sheet's own arithmetic is the test of the reading.
+    if(!printed || total!==printed) return null;
+    return {sections:out, title:planTitle, total};
+  }
+
   // The on-phone reader for the app's own export (and the older synthetic format). Returns
   // {usable, total, capturedTitle} or null when it finds nothing it recognises.
   _parsePlanLinesLocal(lines){
@@ -22102,12 +22207,30 @@ class Component extends DCLogic {
       });
       done('Imported '+local.total.toLocaleString()+'m across '+local.usable.length+' sections ✓'+(note||''));
     };
+    const applyExact=(ex)=>{
+      this.mutatePlan(squadId, p=>{
+        p.sections = ex.sections.map(sec=>({id:this._uid('sec'), title:sec.title, rounds:sec.rounds>1?sec.rounds:undefined,
+          sets:sec.sets.map(st=>({id:this._uid('s'), ...st}))}));
+        if(ex.title) p.title = ex.title;
+      });
+      const n=ex.sections.reduce((a,s)=>a+s.sets.length,0);
+      done('Imported '+ex.total.toLocaleString()+'m \u2014 '+n+' sets in '+ex.sections.length+' sections, matching the sheet\u2019s own total \u2713');
+    };
     try{
       let lines=[], local=null;
       if(!isImg){
         lines = await this._pdfLines(file);
+        // The app's own sheet as it prints today: read here, exactly, with no network — and only
+        // if what it read adds up to the total the sheet prints.
+        let exact=null;
+        try{ exact=this._parseVortexExport(lines, lines.xs); }catch(err){ exact=null; }
+        if(exact){ applyExact(exact); return; }
         try{ local=this._parsePlanLinesLocal(lines.slice()); }catch(err){ local=null; }
-        // The app's own export: read here, exactly, with no network.
+        // The older layout's reader, held to the same arithmetic when the sheet prints a total.
+        // Without this it imported Chafik's 5,200 m session as 2,150 m.
+        const printedIdx=lines.findIndex((l,i)=>/^metres$/i.test(lines[i+1]||'') && /^[\d,]+$/.test(l));
+        const printed=printedIdx>=0 ? parseInt(lines[printedIdx].replace(/,/g,''),10) : 0;
+        if(local && printed && local.total!==printed) local=null;
         const ours = lines.some(l=>/vortex/i.test(l));
         if(ours && local && local.usable.length){ applyLocal(local); return; }
       }

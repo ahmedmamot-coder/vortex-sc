@@ -3225,6 +3225,47 @@ scene("an admin can find and put back T-pace tests the club lost, from the backu
   return "found 3 (2 T30, 1 T20), restored with ?confirm=3";
 });
 
+
+// ---------------------------------------------------------------------------------------------
+// The real PDF, through the real button.
+//
+// A coach imported the app's own printed sheet (tests/fixtures/coach-sheet-BB1-W1-S1.pdf, 5,200 m)
+// and got 2,150 m with set descriptions for section names. This feeds that exact file to the
+// Plans screen's import handler, with pdf.js served locally (the same 3.11.174 build the page
+// loads from cdnjs; set VX_PDFJS to its folder), and checks the plan that lands.
+// ---------------------------------------------------------------------------------------------
+scene("the app's own 5,200 m session sheet imports as 5,200 m, section for section", async (browser) => {
+  const dir = process.env.VX_PDFJS || "/tmp/pdfjs3/package/build";
+  const fs = await import("fs");
+  if (!fs.existsSync(dir + "/pdf.min.js")) return "skipped — no local pdf.js 3.11.174 (set VX_PDFJS)";
+  const page = await openLive(browser);
+  await page.route("**/pdf.js/3.11.174/pdf.min.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(dir + "/pdf.min.js") }));
+  await page.route("**/pdf.js/3.11.174/pdf.worker.min.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(dir + "/pdf.worker.min.js") }));
+  let askedServer = false;
+  await page.route("**/api/plans/read", (r) => { askedServer = true; return r.fulfill({ status: 503, contentType: "application/json", body: "{}" }); });
+  // The page loads pdf.js when the Plans screen wants it; load it here the same way.
+  await page.evaluate(() => new Promise((res, rej) => { if (window.pdfjsLib) return res();
+    const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    s.onload = res; s.onerror = () => rej(new Error("pdf.js did not load")); document.head.appendChild(s); }));
+  const b64 = fs.readFileSync(new URL("./fixtures/coach-sheet-BB1-W1-S1.pdf", import.meta.url)).toString("base64");
+  const squad = await page.evaluate(`(() => Object.keys((${APP}).roster || {})[0])()`);
+  await page.evaluate(`(async () => { const a = ${APP};
+    const bin = atob(${JSON.stringify(b64)}); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const file = new File([u], "Vortex_BB1_W1_S1_Mon14.pdf", { type: "application/pdf" });
+    await a.handlePdfImport({ target: { files: [file], value: "x" } }, ${JSON.stringify(squad)}); })()`);
+  await page.waitForTimeout(500);
+  const got = await page.evaluate(`(() => { const a = ${APP}; const p = a.state.plans[${JSON.stringify(squad)}];
+    const secs = p.sections.map(s => ({ t: s.title, r: Number(s.rounds) || 1, m: s.sets.reduce((x, y) => x + (y.reps||1) * y.dist * (y.circuit||1), 0) }));
+    return { msg: a.state.pdfImportMsg, ok: a.state.pdfImportOk, secs, title: p.title,
+             total: secs.reduce((x, s) => x + s.m * s.r, 0) }; })()`);
+  eq(got.ok, true, "the import failed: " + got.msg);
+  eq(got.total, 5200, "the session is not 5,200 m: " + JSON.stringify(got.secs));
+  eq(got.secs.map((s) => s.t + (s.r > 1 ? " ×" + s.r : "")), ["Warm-Up", "Pre-Set", "Main Set ×3", "Main Set (cont.)", "Cool Down"]);
+  eq(got.title, "EN 2 & SP3");
+  eq(askedServer, false, "the app's own sheet should be read on the phone, not sent away");
+  return got.msg;
+});
+
 // ---------------------------------------------------------------------------------------------
 const only = process.argv[2];
 await start();
