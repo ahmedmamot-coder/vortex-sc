@@ -9527,7 +9527,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14b';
+const VX_BUILD='2026-12-14c';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -26753,17 +26753,23 @@ class Component extends DCLogic {
         const names=S.meetImportOpen ? this._recordedMeetNames() : [];
         const opts=names.map(x=>({value:x.name, label:x.name+' \u00b7 '+x.swims+' swim'+(x.swims===1?'':'s')}));
         const has=v=>names.some(x=>x.name===v);
-        const from=has(S.meetMergeFrom) ? S.meetMergeFrom : (names[0]?names[0].name:'');
-        const toList=opts.filter(o=>o.value!==from);
-        const to=(has(S.meetMergeTo) && S.meetMergeTo!==from) ? S.meetMergeTo : (toList[0]?toList[0].value:'');
+        // Nothing is ever picked for the coach. Both boxes start empty and go back to empty after
+        // a merge: pre-filling them with the first two names let a second tap of the button merge
+        // the next two meets on the list, and the next, until a whole season sat under one name.
+        const blank={value:'', label:'Choose a meet\u2026'};
+        const from=has(S.meetMergeFrom) ? S.meetMergeFrom : '';
+        const toList=[blank, ...opts.filter(o=>o.value!==from)];
+        const to=(has(S.meetMergeTo) && S.meetMergeTo!==from) ? S.meetMergeTo : '';
         return {
           meetMergeShow: names.length>1, meetMergeFrom:from, meetMergeTo:to,
-          meetMergeFromOpts:opts, meetMergeToOpts:toList,
-          meetMergeHint: S.meetMergeMsg || ('Swims already under \u201c'+to+'\u201d are kept once. \u201c'+from+'\u201d disappears from every profile.'),
+          meetMergeFromOpts:[blank, ...opts], meetMergeToOpts:toList,
+          meetMergeHint: S.meetMergeMsg || ((from && to)
+            ? ('Only for ONE meet saved under two names. Swims already under \u201c'+to+'\u201d are kept once; \u201c'+from+'\u201d disappears from every profile.')
+            : 'Only for ONE meet that was saved under two different names. Never use it to join two different meets.'),
           onMeetMergeFrom:(e)=>this.setState({meetMergeFrom:e.target.value, meetMergeMsg:''}),
           onMeetMergeTo:(e)=>this.setState({meetMergeTo:e.target.value, meetMergeMsg:''}),
           onMeetMerge:()=>{
-            if(!from || !to) return;
+            if(!from || !to) return this.setState({meetMergeMsg:'Choose both meet names first.'});
             if(!window.confirm('Move every swim recorded under \u201c'+from+'\u201d into \u201c'+to+'\u201d?\n\nA swim already recorded under \u201c'+to+'\u201d is kept once. This cannot be undone from the app.')) return;
             const r=this.meetMergeNames(from, to);
             this.setState({meetMergeFrom:'', meetMergeTo:'', meetMergeMsg: r.ok
