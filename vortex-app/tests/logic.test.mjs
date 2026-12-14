@@ -4,6 +4,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { bind, methodSource, describe, it, itAsync, eq, report, SOURCE, sourceBetween, runInSandbox } from "./harness.mjs";
 import { parseSetNotation, perRepDistance, describeSet } from "@/lib/plan-notation";
+import { normalizePlan, normalizeSet, cleanClock } from "@/lib/plan-import";
+import { missingTrials, withTrials, sigOf } from "@/lib/tpace-recover";
 // The real route module. Node strips the types, so these tests run the filter that ships
 // rather than a regex-mangled copy of it.
 const AI_ROUTE = await import("../src/app/api/ai/coach/route.ts");
@@ -12941,10 +12943,12 @@ describe("fixed-clock T-pace tests (T30 / T20)", () => {
       globalThis.localStorage = { getItem: (kk) => (kk === k ? JSON.stringify(v) : null) };
     },
     setState(p) { Object.assign(this.state, p); },
+    tpaceTestLabels: () => ({ typeLabel: "T", valueLabel: "v" }),
+    fmt: (x) => String(x),
+    _tpaceReportSave() {},
   });
   globalThis.window.__vxWhyNotSaving = () => ({ signedInToDatabase: true });
-  const LOG_DEPS = ["tpaceCompute", "tpaceComputeFixed", "tpaceFixed", "parseTimeStr",
-                    "_tpaceSaveProblem"];
+  const LOG_DEPS = ["tpaceCompute", "tpaceComputeFixed", "tpaceFixed", "parseTimeStr", "_tpSig", "_tpDeleted"];
 
   // The table is the whole feature: if a row's seconds are wrong, every pace off it is wrong,
   // and nothing else in the app would notice.
@@ -13475,7 +13479,7 @@ describe("a T-pace trial is not lost to the club's older copy", () => {
 
   const merged = (theirs, mine) => {
     const ctx = { saved: null, _saveJSON(k, v) { this.saved = [k, v]; } };
-    return { out: bind("_tpaceMerged", ctx)(theirs, mine), ctx };
+    return { out: bind("_tpaceMerged", ctx, ["_tpSig", "_tpDeleted", "_tpaceApplyDeleted"])(theirs, mine), ctx };
   };
 
   it("a trial the club has never heard of is kept", () => {
@@ -13522,7 +13526,7 @@ describe("a T-pace trial is not lost to the club's older copy", () => {
   });
 
   it("neither side being there is survivable", () => {
-    eq(JSON.stringify(bind("_tpaceMerged", { _saveJSON(){} })(null, null)), "{}");
+    eq(JSON.stringify(bind("_tpaceMerged", { _saveJSON(){} }, ["_tpSig", "_tpDeleted", "_tpaceApplyDeleted"])(null, null)), "{}");
   });
 
   it("the boot read merges too — that is where the test was actually lost", () => {
@@ -13553,56 +13557,61 @@ describe("a T-pace trial is not lost to the club's older copy", () => {
    write while other keys were landing seconds apart. The screen was reporting
    an in-memory assignment as a save. */
 describe("the T-pace screen tells the truth about a save", () => {
-  const REC = { date: "2026-09-05", type: "t30", dist: 1800, sec: 1800, tpace100: 100 };
-  const problem = (store, signedIn) => {
+  // The verdict is the database's reply to this write — not a read-back from a phone running at
+  // its 5 MB quota, which told coaches "Not saved… enter it again" for T30s that had landed.
+  const report = async (push, signedIn = true, swOpen = "r184") => {
     const g = globalThis;
-    const hadLS = "localStorage" in g, oldLS = g.localStorage, oldWhy = g.window.__vxWhyNotSaving;
-    g.localStorage = { getItem: (k) => (k === "vx_tpace" ? store : null) };
+    const oldPush = g.window.__vxLastPush, oldWhy = g.window.__vxWhyNotSaving;
+    g.window.__vxLastPush = push === undefined ? {} : { vx_tpace: push };
     g.window.__vxWhyNotSaving = () => ({ signedInToDatabase: signedIn });
-    try { return bind("_tpaceSaveProblem", {})("r184", REC); }
-    finally {
-      if (hadLS) g.localStorage = oldLS; else delete g.localStorage;
-      g.window.__vxWhyNotSaving = oldWhy;
-    }
+    const ctx = { state: { tpaceSwId: swOpen }, setState(p) { Object.assign(this.state, p); } };
+    try { await bind("_tpaceReportSave", ctx)("r184", {}, "T30 · 1,800 m"); return ctx.state; }
+    finally { g.window.__vxLastPush = oldPush; g.window.__vxWhyNotSaving = oldWhy; }
   };
-  const kept = JSON.stringify({ r184: [REC] });
 
-  it("a trial that reached the device and the club reports nothing", () =>
-    eq(problem(kept, true), ""));
-
-  it("a trial that never reached storage says the phone is full", () => {
-    // localStorage.setItem threw and the catch swallowed it, which is what a full phone does.
-    const msg = problem(null, true);
-    eq(/Not saved/.test(msg), true);
-    eq(/storage is full/.test(msg), true);
-    eq(/enter it again/i.test(msg), true, "the coach needs to know the number is not recorded");
+  itAsync("a save the database took says so, in words", async () => {
+    const st = await report(Promise.resolve({ ok: true }));
+    eq(/Saved to the club/.test(st.tpaceOk), true); eq(st.tpaceErr || "", "");
   });
-
-  it("a trial kept locally but not sent says exactly that", () => {
-    const msg = problem(kept, false);
-    eq(/NOT sent to the club/.test(msg), true);
-    eq(/sign-in has expired/.test(msg), true);
-    eq(/Not saved/.test(msg), false, "it IS saved here — telling them otherwise invites a re-entry");
+  itAsync("a refused save says it is kept and will be sent — never 'enter it again'", async () => {
+    const st = await report(Promise.resolve({ ok: false, why: "the database answered HTTP 500" }));
+    eq(/not yet/i.test(st.tpaceErr), true); eq(/HTTP 500/.test(st.tpaceErr), true);
+    eq(/do not enter it again/i.test(st.tpaceErr), true);
   });
-
-  it("a different swimmer's trial does not count as this one", () =>
-    eq(/storage is full/.test(problem(JSON.stringify({ r999: [REC] }), true)), true));
-
-  it("a same-swimmer, different-trial record does not count either", () => {
-    const other = { ...REC, dist: 1700, tpace100: 105.88 };
-    eq(/storage is full/.test(problem(JSON.stringify({ r184: [other] }), true)), true);
+  itAsync("an expired sign-in is named as the reason", async () => {
+    const st = await report(Promise.resolve({ ok: false }), false);
+    eq(/sign-in has expired/.test(st.tpaceErr), true);
   });
-
-  it("unreadable storage is treated as not saved, never as saved", () => {
-    eq(/storage is full/.test(problem("{ not json", true)), true);
+  itAsync("a reply for a swimmer the coach has moved away from is not shown on the next one", async () => {
+    const st = await report(Promise.resolve({ ok: true }), true, "r999");
+    eq(st.tpaceOk, undefined);
   });
-
-  it("the distance is kept in the box when the save did not land", () => {
-    // Clearing it would make the coach read the lap count off a counter a second time.
+  it("the box clears once the trial is logged, so the next swimmer is not logged twice", () => {
     const fn = methodSource("tpaceLog").body;
-    eq(/bad \? \{tpaceErr:bad\} : \{tpaceDist:'', tpaceErr:''\}/.test(fn), true);
-    eq(/bad \? \{tpaceErr:bad\} : \{tpaceTime:'', tpaceErr:''\}/.test(fn), true,
-       "the 1000 and 400 trials have exactly the same exposure");
+    eq(/tpaceDist:'', tpaceTime:''/.test(fn), true);
+    eq(/_tpaceSaveProblem/.test(fn), false, "the storage read-back verdict must not come back");
+  });
+});
+
+describe("a deleted T-pace trial stays deleted", () => {
+  const A = { date: "2026-10-02", type: "t30", dist: 1700, sec: 1800, tpace100: 105.88 };
+  const B = { date: "2026-10-01", type: "t20", dist: 1150, sec: 1200, tpace100: 104.35 };
+  const DEPS = ["_tpSig", "_tpDeleted", "_tpaceApplyDeleted"];
+  it("deleting records a tombstone beside the list", () => {
+    const ctx = { tpaceTests: { r5: [A, B] }, _saveJSON(k, v) { this.saved = v; }, forceUpdate() {} };
+    bind("tpaceDelete", ctx, DEPS)("r5", 0);
+    eq(ctx.tpaceTests.r5, [B]);
+    eq(ctx.tpaceTests.__deleted.length, 1);
+  });
+  it("the club's copy cannot bring a tombstoned trial back", () => {
+    const ctx = { _saveJSON() {} };
+    const sig = bind("_tpSig", {})(A);
+    const out = bind("_tpaceMerged", ctx, DEPS)({ r5: [A, B] }, { r5: [B], __deleted: ["r5|" + sig] });
+    eq(out.r5, [B]);
+  });
+  it("logging the same trial again undoes its tombstone", () => {
+    const fn = methodSource("tpaceLog").body;
+    eq(/_tpDeleted\(this\.tpaceTests\)\.filter/.test(fn), true);
   });
 });
 
@@ -14374,6 +14383,106 @@ describe("Fitness & body analysis", () => {
   it("is on the swimmer's profile, under the fitness test", () => {
     eq(/bfa: this\.swimmerBodyFitAnalysis\(swObj\)/.test(SOURCE), true);
     eq(SOURCE.indexOf("Log fitness test</button>") < SOURCE.indexOf('<sc-if value="{{ bfa.has }}"'), true);
+  });
+});
+
+
+// A coach's plan read by the model, before any of it reaches the club's plans.
+describe("importing a plan in another coach's layout", () => {
+  it("keeps reps and per-rep distance and maps names onto the app's own chips", () => {
+    const st = normalizeSet({ reps: 8, distance: 100, description: "descend 1-4", stroke: ["freestyle"],
+      types: ["swim"], equipment: ["pull buoy", "paddles"], zone: "E-2", sendoff: "1.30", rest: "", focus: ["desc"] });
+    eq(st.reps, 8); eq(st.dist, 100); eq(st.strokes, ["FREE"]); eq(st.equip, ["Pull buoy", "Paddles"]);
+    eq(st.zone, "EN2"); eq(st.sendoff, "1:30"); eq(st.labels, ["Descend"]); eq(st.types, ["Swim"]);
+  });
+  it("keeps what has no chip as words instead of dropping it", () => {
+    const st = normalizeSet({ reps: 4, distance: 50, description: "", stroke: ["choice"], equipment: ["tempo trainer"] });
+    eq(/choice/.test(st.txt) && /tempo trainer/.test(st.txt), true);
+  });
+  it("throws out what cannot be a set", () => {
+    eq(normalizeSet({ reps: 1, distance: 2026 }), null);
+    eq(normalizeSet({ reps: 1, distance: 0 }), null);
+    eq(normalizeSet({ reps: 1, distance: 33 }), null);
+    eq(normalizeSet({ reps: 500, distance: 50 }).reps, 100);
+  });
+  it("reads a send-off or rest written any common way", () => {
+    eq(cleanClock("@1:30"), "1:30"); eq(cleanClock("90"), "1:30"); eq(cleanClock(":20"), ":20");
+    eq(cleanClock("20s"), ":20"); eq(cleanClock("fast"), "");
+  });
+  it("drops empty sections and totals the metres", () => {
+    const p = normalizePlan({ title: "Week 3", sections: [
+      { title: "Warm up", sets: [{ reps: 1, distance: 400 }] },
+      { title: "Notes", sets: [] },
+      { title: "Main", sets: [{ reps: 8, distance: 100 }, { reps: 1, distance: 9999 }] } ] });
+    eq(p.sections.map((s) => s.title), ["Warm up", "Main"]); eq(p.total, 1200); eq(p.title, "Week 3");
+  });
+  it("survives an answer that is not a plan at all", () => {
+    eq(normalizePlan(null).sections, []); eq(normalizePlan({ sections: "x" }).total, 0);
+  });
+});
+
+
+// Putting back T-pace trials the club's copy lost — read-and-add only.
+describe("recovering lost T-pace trials from the nightly backups", () => {
+  const T30 = { date: "2026-10-02", type: "t30", dist: 1700, sec: 1800, tpace100: 105.88 };
+  const T20 = { date: "2026-10-02", type: "t20", dist: 1150, sec: 1200, tpace100: 104.35 };
+  const OLD = { date: "2026-09-10", type: "t30", dist: 1650, sec: 1800, tpace100: 109.09 };
+  it("finds a trial a snapshot holds and the live copy does not", () => {
+    const m = missingTrials({ r23: [OLD] }, [{ name: "backup-2026-10-03.json", doc: { r23: [T30, OLD], r5: [T20] } }]);
+    eq(m.map((x) => x.sw + ":" + x.trial.type).sort(), ["r23:t30", "r5:t20"]);
+  });
+  it("never offers back a trial somebody deleted on purpose", () => {
+    const live = { r23: [OLD], __deleted: ["r23|" + sigOf(T30)] };
+    eq(missingTrials(live, [{ name: "b.json", doc: { r23: [T30] } }]).length, 0);
+  });
+  it("counts a trial once however many snapshots hold it, credited to the newest", () => {
+    const m = missingTrials({}, [{ name: "new.json", doc: { r5: [T20] } }, { name: "old.json", doc: { r5: [T20] } }]);
+    eq(m.length, 1); eq(m[0].from, "new.json");
+  });
+  it("ignores what is not a trial", () => {
+    eq(missingTrials({}, [{ name: "b.json", doc: { r5: [{ type: "t30" }, "x", null], __deleted: ["a"] } }]).length, 0);
+  });
+  it("adds without touching anything already there", () => {
+    const live = { r23: [OLD], r9: [T20], __deleted: ["r1|x"] };
+    const next = withTrials(live, missingTrials(live, [{ name: "b.json", doc: { r23: [T30] } }]));
+    eq(next.r23.map((t) => t.date), ["2026-10-02", "2026-09-10"]);
+    eq(next.r9, [T20]); eq(next.__deleted, ["r1|x"]);
+  });
+});
+
+
+// A coach's own sheet, "Vortex_BB1_W1_S1_Mon14.pdf", as the PDF engine gives it to the
+// phone (tests/fixtures/coach-sheet-BB1-W1-S1.lines.json was taken from the real file with the app's
+// own _pdfLines). The old reader imported it as 2,150 m with sets for section names.
+describe("the app's own session sheet reads back exactly", () => {
+  const fx = JSON.parse(readFileSync(new URL("./fixtures/coach-sheet-BB1-W1-S1.lines.json", import.meta.url), "utf8"));
+  const body = sourceBetween("  _parseVortexExport(lines, xs){", "  // The on-phone reader for the app's own export");
+  const parse = new Function("lines", "xs", body.slice("  _parseVortexExport(lines, xs){".length, body.lastIndexOf("}")));
+  const out = parse.call({}, fx.lines.slice(), fx.xs.slice());
+
+  it("adds up to the 5,200 m the sheet prints", () => { eq(out.total, 5200); eq(out.title, "EN 2 & SP3"); });
+  it("keeps the sheet's sections, with the 3× bracket as a three-round block", () => {
+    eq(out.sections.map((s) => s.title + (s.rounds > 1 ? " ×" + s.rounds : "")),
+       ["Warm-Up", "Pre-Set", "Main Set ×3", "Main Set (cont.)", "Cool Down"]);
+    eq(out.sections[2].sets.map((s) => s.dist), [300, 100]);
+  });
+  it("reads every set's reps, distance, zone, stroke, type, tools and send-off", () => {
+    const pre = out.sections[1].sets[0];
+    eq([pre.reps, pre.dist, pre.zone, pre.strokes, pre.types, pre.equip, pre.sendoff],
+       [12, 50, "EN1", ["FREE"], ["Drill", "Swim"], ["Snorkel"], "1:05"]);
+    const pull = out.sections[2].sets[1];
+    eq([pull.txt, pull.equip, pull.sendoff], ["no paddles, high elbow", ["Pull buoy", "Snorkel"], "1:50"]);
+    const desc = out.sections[3].sets[0];
+    eq([desc.reps, desc.dist, desc.zone, desc.sendoff], [4, 200, "EN2", "3:20"]);
+  });
+  it("a reading that does not add up to the printed total is refused, not imported", () => {
+    const wrong = fx.lines.map((l) => (l === "5,200" ? "5,300" : l));
+    eq(parse.call({}, wrong, fx.xs.slice()), null);
+  });
+  it("the older reader is held to the same total", () => {
+    const flow = methodSource("handlePdfImport").body;
+    eq(/local && printed && local\.total!==printed/.test(flow), true);
+    eq(flow.indexOf("_parseVortexExport") < flow.indexOf("_parsePlanLinesLocal"), true, "the exact reader goes first");
   });
 });
 

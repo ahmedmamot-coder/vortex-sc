@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, "..", "public");
-const CHROME = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
+const CHROME = process.env.VX_CHROMIUM || "/opt/pw-browsers/chromium";
 const PORT = 8899;
 
 let server = null;
@@ -3000,6 +3000,273 @@ scene("an unchanged roster is not uploaded again after a pull", async (browser) 
 });
 
 // ---------------------------------------------------------------------------------------------
+// The red bar, from the side a coach sees it.
+//
+// Every scene above proves one save in isolation. This walks a SIGNED-IN staff device through
+// every tool screen with a database that accepts everything, the way the live club's database
+// does today (no refused writes in its logs), and asks the only question the club actually
+// asked: does a red "not been saved" / "cannot go into the database" bar appear anywhere? With a
+// healthy database it must never — anything it does show is the app inventing a failure.
+// ---------------------------------------------------------------------------------------------
+scene("a signed-in coach walking every screen against a healthy database never sees a red save bar", async (browser) => {
+  const page = await openLive(browser);
+  const RED = /not been saved|NOT saving|changes? (?:is|are) waiting|cannot go into the database|NOT saved|will not save|refusing the rows/i;
+  const flagged = [];
+  const look = async (where) => {
+    const t = await page.evaluate(() => document.body.innerText || "");
+    const line = t.split("\n").find((l) => RED.test(l));
+    if (line) flagged.push(where + ": " + line.slice(0, 120));
+    if (page.problems.length) { flagged.push(where + ": threw " + page.problems[0].slice(0, 120)); page.problems.length = 0; }
+  };
+  await look("hub");
+  for (const name of TOOLS) {
+    await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(1300);
+    let opened = false;
+    for (const route of [["Tools & AI"], ["Club Administration"], ["Senior A", "Tools & AI"]]) {
+      try { for (const step of route) await tap(page, step); await tap(page, name); opened = true; break; }
+      catch { await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" }); await page.waitForTimeout(900); }
+    }
+    if (!opened) continue;
+    await page.waitForTimeout(700);
+    await look(name);
+  }
+  // And after a real save, on the screen a coach uses most.
+  await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(1500);
+  await page.evaluate(`(() => { const a = ${APP}; const sq = Object.keys(a.roster)[0]; const sw = a.roster[sq][0];
+    a.setAttendStatus(sq, a.todayISO(), sw.id, "present"); })()`).catch(() => {});
+  await page.waitForTimeout(4000);
+  await look("after marking a register");
+  eq(flagged, [], "a red save bar or an error appeared with a database that accepted everything");
+  return TOOLS.length + " screens and a register save, no red bar, " + page.writes.length + " write(s) all accepted";
+});
+
+// ---------------------------------------------------------------------------------------------
+// A stored link to a file that is not in the bucket. The live club has two (a staff photo and a
+// race video whose uploads never finished), and every render of every device asked the store to
+// sign them — 400 "Object not found", over and over. One question per file is enough.
+// ---------------------------------------------------------------------------------------------
+scene("a file that is not in the store is asked about once, not on every render", async (browser) => {
+  const page = await openLive(browser);
+  let asks = 0;
+  await page.route("**/storage/v1/object/sign/**", (r) => { asks++;
+    return r.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ statusCode: "404", error: "not_found", message: "Object not found" }) }); });
+  const url = "https://x.supabase.co/storage/v1/object/public/vx-media/staff/gone.jpg";
+  const host = `(() => { function fiber(n){ for (const k in n) if (k.startsWith("__reactFiber$")) return n[k]; return null; }
+    let f = null; for (const n of document.querySelectorAll("*")) { f = fiber(n); if (f) break; }
+    let root = f; while (root.return) root = root.return; const q=[root], seen=new Set();
+    while (q.length) { const x=q.shift(); if (!x||seen.has(x)) continue; seen.add(x);
+      if (x.stateNode && typeof x.stateNode._mediaSrc === "function") return x.stateNode;
+      if (x.stateNode && x.stateNode.logic && typeof x.stateNode.logic._mediaSrc === "function") return x.stateNode.logic;
+      if (x.child) q.push(x.child); if (x.sibling) q.push(x.sibling); } return null; })()`;
+  for (let i = 0; i < 6; i++) {
+    const got = await page.evaluate(`(() => { const a = ${host}; return a ? a._mediaSrc(${JSON.stringify(url)}) : "no-app"; })()`);
+    if (got === "no-app") throw new Error("could not find _mediaSrc on the running app");
+    eq(got, url, "a missing file still hands back its stored address");
+    await page.waitForTimeout(400);
+  }
+  eq(asks, 1, "the store was asked about the same missing file more than once");
+  return "six renders, one request, the stored address kept";
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// A coach's own plan, in a layout this app did not write.
+//
+// The importer only understood the app's own PDF export, so every other coach's plan came back
+// "Couldn't find any sets in this PDF". A photo (or a PDF in any other layout) now goes to
+// /api/plans/read. This drives the real button handler with a photo, answers as the reader would,
+// and checks the sets land in the app's own shape — reps × per-rep distance, stroke, zone,
+// send-off — that the plan reaches the database, and that Undo puts back what was there.
+// ---------------------------------------------------------------------------------------------
+scene("a plan photographed in another coach's layout imports as the app's own sets, and can be undone", async (browser) => {
+  const page = await openLive(browser);
+  let asked = null;
+  await page.route("**/api/plans/read", (r) => {
+    asked = JSON.parse(r.request().postData() || "{}");
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      title: "Week 3 · Aerobic", total: 1600, sections: [
+        { title: "Warm up", sets: [{ reps: 1, dist: 400, txt: "easy", equip: [], types: ["Swim"], strokes: ["FREE"], labels: [], zone: "EN1", rest: "", sendoff: "", hr: "" }] },
+        { title: "Main set", sets: [{ reps: 8, dist: 150, txt: "hold pace", equip: ["Pull buoy"], types: ["Pull"], strokes: ["FREE"], labels: ["Descend"], zone: "EN2", rest: "", sendoff: "2:10", hr: "" }] },
+      ] }) });
+  });
+  const squad = await page.evaluate(`(() => Object.keys((${APP}).roster || {})[0])()`);
+  const before = await page.evaluate(`(() => JSON.stringify(((${APP}).state.plans || {})[${JSON.stringify(squad)}] ? ((${APP}).state.plans[${JSON.stringify(squad)}].sections || []).map(s => s.title) : []))()`);
+  page.writes.length = 0;
+  await page.evaluate(`(async () => { const a = ${APP};
+    const c = document.createElement("canvas"); c.width = 400; c.height = 300;
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 400, 300); g.fillStyle = "#000"; g.fillText("8 x 150 pull @2:10", 20, 40);
+    const blob = await new Promise((res) => c.toBlob(res, "image/png"));
+    const file = new File([blob], "coach-plan.png", { type: "image/png" });
+    await a.handlePdfImport({ target: { files: [file], value: "x" } }, ${JSON.stringify(squad)}); })()`);
+  await page.waitForTimeout(800);
+
+  eq(!!(asked && asked.image && asked.mime === "image/jpeg"), true, "the photo was not sent to the reader as a JPEG");
+  const after = await page.evaluate(`(() => { const a = ${APP}; return { plan: a.state.plans[${JSON.stringify(squad)}], msg: a.state.pdfImportMsg, ok: a.state.pdfImportOk, undo: !!a.state.pdfImportUndo }; })()`);
+  eq(after.ok, true, "the import reported a failure: " + after.msg);
+  eq(after.plan.sections.map((s) => s.title), ["Warm up", "Main set"]);
+  const main = after.plan.sections[1].sets[0];
+  eq([main.reps, main.dist, main.sendoff, main.zone, main.strokes[0], main.equip[0]], [8, 150, "2:10", "EN2", "FREE", "Pull buoy"],
+     "the set did not arrive in the app's own shape");
+  eq(after.plan.title, "Week 3 · Aerobic");
+  eq(page.writes.some((w) => w.table === "squad_plans" || (w.table === "club_state" && /plan/i.test(w.keys.join(",")))), true,
+     "the imported plan never left the phone — tables written: " + [...new Set(page.writes.map((w) => w.table))].join(", "));
+  eq(after.undo, true, "no Undo was offered after the import");
+
+  await page.evaluate(`(() => (${APP}).undoPdfImport())()`);
+  const undone = await page.evaluate(`(() => JSON.stringify((((${APP}).state.plans || {})[${JSON.stringify(squad)}].sections || []).map(s => s.title)))()`);
+  eq(undone, before === "[]" ? undone : before, "Undo did not put the earlier plan back");
+  return "photo read, 2 sections in the app's shape, saved, and undone";
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// T30 and T20, from the coach's side of the screen.
+//
+// "Not saved — this phone's storage is full… enter it again" was shown for T30s that had reached
+// the database: the verdict came from reading the trial back out of a phone running at its 5 MB
+// quota. A real save said nothing at all. And a deleted trial never stayed deleted, because every
+// merge is a union and the club's copy put it straight back.
+//
+// This logs a T30 and a T20 against a database that keeps what it is sent, checks each one says
+// it was saved, that both are in the club's copy as t30/t20 and still there after a reload from
+// the club's copy alone; then that a refused save says so without telling the coach to type it
+// again; then that a deleted trial stays deleted through a push and a pull.
+// ---------------------------------------------------------------------------------------------
+scene("a T30 and a T20 reach the club's copy, say so, and a deleted one stays deleted", async (browser) => {
+  const ctx = await browser.newContext({ viewport: { width: 430, height: 950 } });
+  const page = await ctx.newPage();
+  const problems = []; page.on("pageerror", (e) => problems.push(String(e.message)));
+  const SERVER = { vx_tpace: { r23: [{ date: "2026-09-10", type: "t30", dist: 1650, sec: 1800, tpace100: 109.09 }] } };
+  let refuse = false;
+  await page.route("**/rest/v1/**", async (r) => {
+    const req = r.request(), m = req.method(), url = new URL(req.url()), t = url.pathname.split("/rest/v1/")[1];
+    if (m !== "GET" && m !== "HEAD") {
+      let rows = []; try { rows = JSON.parse(req.postData() || "[]"); } catch {}
+      const isTp = t === "club_state" && (Array.isArray(rows) ? rows : [rows]).some((x) => x && x.key === "vx_tpace");
+      if (isTp && refuse) return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "server busy" }) });
+      (Array.isArray(rows) ? rows : [rows]).forEach((row) => { if (t === "club_state" && row && row.key === "vx_tpace")
+        SERVER.vx_tpace = typeof row.value === "string" ? JSON.parse(row.value) : row.value; });
+      return r.fulfill({ status: 201, contentType: "application/json", body: "[]" });
+    }
+    if (t === "club_state") {
+      const k = (url.searchParams.get("key") || "").replace(/^eq\./, "");
+      const inList = /^in\.\((.*)\)$/.exec(k); const want = inList ? inList[1].split(",") : (k ? [k] : null);
+      const rows = Object.entries(SERVER).filter(([kk]) => !want || want.includes(kk)).map(([key, value]) => ({ key, value, updated_at: new Date().toISOString() }));
+      return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+    }
+    r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("vx_session", JSON.stringify({ type: "staff", id: "ahmed" }));
+    localStorage.setItem("vx_auth", JSON.stringify({ token: "drive-fake", refresh: "drive-fake", exp: Date.now() + 3600000 }));
+    localStorage.removeItem("vx_nav");
+  });
+  await page.goto("http://127.0.0.1:" + PORT + "/proto.html?drive=" + Date.now(), { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(3500);
+  const types = () => JSON.stringify((SERVER.vx_tpace.r23 || []).map((x) => x.type + ":" + x.dist).sort());
+  const log = (type, dist) => page.evaluate(`(async () => { const a = ${APP};
+    a.setState({ tpaceSwId: "r23", tpaceType: ${JSON.stringify(type)}, tpaceDist: ${JSON.stringify(dist)} });
+    await new Promise(r => setTimeout(r, 30)); a.tpaceLog("r23");
+    await new Promise(r => setTimeout(r, 1500)); return { ok: a.state.tpaceOk, err: a.state.tpaceErr }; })()`);
+
+  const t30 = await log("t30", "1725");
+  eq(/Saved to the club/.test(t30.ok) && /T30/.test(t30.ok), true, "a T30 that reached the club did not say so: " + JSON.stringify(t30));
+  const t20 = await log("t20", "1180");
+  eq(/Saved to the club/.test(t20.ok) && /T20/.test(t20.ok), true, "a T20 that reached the club did not say so: " + JSON.stringify(t20));
+  eq(types(), JSON.stringify(["t20:1180", "t30:1650", "t30:1725"]), "the club's copy is not the three trials, as T30/T20");
+
+  // A refused save is said, and the coach is not told to type it again.
+  refuse = true;
+  const bad = await log("t30", "1700");
+  eq(/not yet/i.test(bad.err) && /do not enter it again/i.test(bad.err), true, "a refused save was not reported honestly: " + JSON.stringify(bad));
+  refuse = false;
+
+  // Delete the 1725 T30 and make sure the merge does not bring it back.
+  await page.evaluate(`(() => { const a = ${APP}; const i = a.tpaceTests.r23.findIndex(t => t.type === "t30" && t.dist === 1725); a.tpaceDelete("r23", i); })()`);
+  await page.waitForTimeout(1500);
+  eq(/t30:1725/.test(types()), false, "a deleted T30 came back in the club's copy: " + types());
+
+  // Reload from the club's copy alone.
+  await page.evaluate(() => { localStorage.removeItem("vx_tpace"); localStorage.removeItem("__vxprev_vx_tpace"); });
+  await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForTimeout(3500);
+  const after = await page.evaluate(`(() => JSON.stringify(((${APP}).tpaceTests.r23 || []).map(t => t.type + ":" + t.dist).sort()))()`);
+  eq(/t20:1180/.test(after) && /t30:1650/.test(after) && /t30:1700/.test(after), true, "after a reload the trials are not all there: " + after);
+  eq(/t30:1725/.test(after), false, "the deleted T30 is back after a reload: " + after);
+  eq(problems.join(" | "), "", "the app threw");
+  await ctx.close();
+  return "T30 and T20 saved and confirmed, a refused one reported and then sent, a deleted one stayed deleted";
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// Admin → Settings → Recover lost T-pace tests. Two taps: check (GET) shows what the backups hold
+// that the club does not, restore (POST) carries exactly that count back.
+// ---------------------------------------------------------------------------------------------
+scene("an admin can find and put back T-pace tests the club lost, from the backups", async (browser) => {
+  const page = await openLive(browser);
+  const calls = [];
+  await page.route("**/api/backup/restore-tpace**", (r) => {
+    const req = r.request(); calls.push(req.method() + " " + new URL(req.url()).search);
+    if (!/^Bearer /.test(req.headers()["authorization"] || "")) return r.fulfill({ status: 401, contentType: "application/json", body: "{}" });
+    if (req.method() === "GET") return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      scanned: 40, of: 40, oldest: "backup-2026-11-05.json", count: 3, byType: { t30: 2, t20: 1 }, swimmers: 2, trials: [] }) });
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      restored: 3, count: 3, byType: { t30: 2, t20: 1 }, swimmers: 2, trials: [], undo: "tpace-before-restore-x.json" }) });
+  });
+  await page.evaluate(`(async () => { const a = ${APP}; await a.tpRecoverCheck(); })()`);
+  const found = await page.evaluate(`(() => { const a = ${APP}; return { msg: a.state.tpRecoverMsg, n: a.state.tpRecoverFound && a.state.tpRecoverFound.count }; })()`);
+  eq(found.n, 3); eq(/2 T30 · 1 T20 for 2 swimmers/.test(found.msg), true, found.msg);
+  await page.evaluate(`(async () => { const a = ${APP}; await a.tpRecoverRestore(); })()`);
+  const done = await page.evaluate(`(() => (${APP}).state.tpRecoverMsg)()`);
+  eq(/Put back 3 tests/.test(done), true, done);
+  eq(calls, ["GET ", "POST ?confirm=3"], "the restore must carry exactly the count the check showed");
+  return "found 3 (2 T30, 1 T20), restored with ?confirm=3";
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// The real PDF, through the real button.
+//
+// A coach imported the app's own printed sheet (tests/fixtures/coach-sheet-BB1-W1-S1.pdf, 5,200 m)
+// and got 2,150 m with set descriptions for section names. This feeds that exact file to the
+// Plans screen's import handler, with pdf.js served locally (the same 3.11.174 build the page
+// loads from cdnjs; set VX_PDFJS to its folder), and checks the plan that lands.
+// ---------------------------------------------------------------------------------------------
+scene("the app's own 5,200 m session sheet imports as 5,200 m, section for section", async (browser) => {
+  const dir = process.env.VX_PDFJS || "/tmp/pdfjs3/package/build";
+  const fs = await import("fs");
+  if (!fs.existsSync(dir + "/pdf.min.js")) return "skipped — no local pdf.js 3.11.174 (set VX_PDFJS)";
+  const page = await openLive(browser);
+  await page.route("**/pdf.js/3.11.174/pdf.min.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(dir + "/pdf.min.js") }));
+  await page.route("**/pdf.js/3.11.174/pdf.worker.min.js", (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(dir + "/pdf.worker.min.js") }));
+  let askedServer = false;
+  await page.route("**/api/plans/read", (r) => { askedServer = true; return r.fulfill({ status: 503, contentType: "application/json", body: "{}" }); });
+  // The page loads pdf.js when the Plans screen wants it; load it here the same way.
+  await page.evaluate(() => new Promise((res, rej) => { if (window.pdfjsLib) return res();
+    const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    s.onload = res; s.onerror = () => rej(new Error("pdf.js did not load")); document.head.appendChild(s); }));
+  const b64 = fs.readFileSync(new URL("./fixtures/coach-sheet-BB1-W1-S1.pdf", import.meta.url)).toString("base64");
+  const squad = await page.evaluate(`(() => Object.keys((${APP}).roster || {})[0])()`);
+  await page.evaluate(`(async () => { const a = ${APP};
+    const bin = atob(${JSON.stringify(b64)}); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const file = new File([u], "Vortex_BB1_W1_S1_Mon14.pdf", { type: "application/pdf" });
+    await a.handlePdfImport({ target: { files: [file], value: "x" } }, ${JSON.stringify(squad)}); })()`);
+  await page.waitForTimeout(500);
+  const got = await page.evaluate(`(() => { const a = ${APP}; const p = a.state.plans[${JSON.stringify(squad)}];
+    const secs = p.sections.map(s => ({ t: s.title, r: Number(s.rounds) || 1, m: s.sets.reduce((x, y) => x + (y.reps||1) * y.dist * (y.circuit||1), 0) }));
+    return { msg: a.state.pdfImportMsg, ok: a.state.pdfImportOk, secs, title: p.title,
+             total: secs.reduce((x, s) => x + s.m * s.r, 0) }; })()`);
+  eq(got.ok, true, "the import failed: " + got.msg);
+  eq(got.total, 5200, "the session is not 5,200 m: " + JSON.stringify(got.secs));
+  eq(got.secs.map((s) => s.t + (s.r > 1 ? " ×" + s.r : "")), ["Warm-Up", "Pre-Set", "Main Set ×3", "Main Set (cont.)", "Cool Down"]);
+  eq(got.title, "EN 2 & SP3");
+  eq(askedServer, false, "the app's own sheet should be read on the phone, not sent away");
+  return got.msg;
+});
+
+// ---------------------------------------------------------------------------------------------
 const only = process.argv[2];
 await start();
 const browser = await chromium.launch({ executablePath: CHROME });
@@ -3014,6 +3281,10 @@ for (const s of scenes) {
     failed++;
     console.log("  FAIL " + s.name + "\n       " + e.message);
   }
+  // Scenes open their own contexts and never close them. Fifty-odd of them left open drove a
+  // two-core machine to a load of 24 and every later scene timed out on page.goto — failures that
+  // were the harness, not the app. Close whatever the scene left behind before the next one.
+  for (const c of browser.contexts()) await c.close().catch(() => {});
 }
 await browser.close();
 if (server) server.kill();

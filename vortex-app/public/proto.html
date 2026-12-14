@@ -1268,18 +1268,28 @@ if ('serviceWorker' in navigator) {
         // Trials carry no id, so two are the same record when every measured field matches.
         var sig=function(t){ return [t&&t.date, t&&t.type, t&&t.sec, t&&t.dist, t&&t.tpace100].join("|"); };
         var out={}, kept=0;
-        Object.keys(mine).forEach(function(sw){ out[sw]=(mine[sw]||[]).slice(); });
+        // Deletions travel with the document (see _tpaceApplyDeleted): union both sides' tombstones
+        // and never bring back a trial either side has deleted.
+        var tl=function(d){ return (d && Array.isArray(d.__deleted)) ? d.__deleted.filter(function(x){ return typeof x==="string"; }) : []; };
+        var tomb={}; tl(mine).concat(tl(theirs)).forEach(function(x){ tomb[x]=true; });
+        var tombN=Object.keys(tomb).length, mineTombN=tl(mine).length;
+        Object.keys(mine).forEach(function(sw){ if(sw!=="__deleted") out[sw]=(mine[sw]||[]).slice(); });
         Object.keys(theirs).forEach(function(sw){
-          var t=theirs[sw]||[], m=out[sw]||[];
+          if(sw==="__deleted") return;
+          var t=(theirs[sw]||[]), m=out[sw]||[];
           if(!Array.isArray(t)) return;
+          t=t.filter(function(r){ return r && typeof r==="object" && !tomb[sw+"|"+sig(r)]; });
           var have={}; m.forEach(function(r){ have[sig(r)]=true; });
           var unseen=t.filter(function(r){ return r && !have[sig(r)]; });
           if(unseen.length){ kept+=unseen.length;
             out[sw]=m.concat(unseen).sort(function(a,b){
               return String((b||{}).date||"").localeCompare(String((a||{}).date||"")); }); }
         });
-        if(!kept) return v;
-        try{ console.info("vx vx_tpace: keeping "+kept+" trial(s) this device had not heard about"); }catch(e){}
+        if(tombN){ out.__deleted=Object.keys(tomb).slice(-2000);
+          Object.keys(out).forEach(function(sw){ if(sw!=="__deleted" && Array.isArray(out[sw]))
+            out[sw]=out[sw].filter(function(r){ return !(r && typeof r==="object" && tomb[sw+"|"+sig(r)]); }); }); }
+        if(!kept && tombN===mineTombN) return v;
+        if(kept){ try{ console.info("vx vx_tpace: keeping "+kept+" trial(s) this device had not heard about"); }catch(e){} }
         return JSON.stringify(out);
       })
       .catch(function(){ return v; });   // unreadable: send what we have, which is today's behaviour
@@ -4048,9 +4058,10 @@ if ('serviceWorker' in navigator) {
                           <span style="display:flex;align-items:center;gap:5px;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:6px 9px" title="Changeover time between sets — kit, instructions, turnaround"><i data-lucide="hourglass" style="width:15px;height:15px;color:#7A8296"></i><input value="{{ planSetGap }}" oninput="{{ onPlanSetGap }}" placeholder="0:00" style="width:44px;border:none;outline:none;background:none;font-family:var(--font-mono);font-size:12.5px;font-weight:700;color:#0C1116;text-align:center"><span style="font-size:10px;color:#9AA2B4;font-weight:700">gap</span></span>
                         </div>
                         <div style="display:flex;align-items:center;gap:6px;margin-top:8px;background:#F3EEFF;border:1px solid #DBCBFB;border-radius:10px;padding:7px 9px"><i data-lucide="clock" style="width:14px;height:14px;color:#7C4DFF"></i><span style="font-size:11.5px;font-weight:700;color:#5B34C9">Finishes {{ planTimeWindow }}</span></div>
-                        <input id="vx-pdf-input" type="file" accept="application/pdf" onchange="{{ onPdfFileChange }}" style="display:none">
-                        <button onclick="{{ onImportPdfClick }}" style="margin-top:11px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:1.5px dashed var(--vx-blue);border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="file-up" style="width:16px;height:16px"></i> Import plan from PDF</button>
+                        <input id="vx-pdf-input" type="file" accept="application/pdf,image/*" onchange="{{ onPdfFileChange }}" style="display:none">
+                        <button onclick="{{ onImportPdfClick }}" style="margin-top:11px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue-tint);color:var(--vx-blue-dark);border:1.5px dashed var(--vx-blue);border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="file-up" style="width:16px;height:16px"></i> Import plan · PDF or photo, any layout</button>
                         <sc-if value="{{ pdfImportMsg }}" hint-placeholder-val="{{ false }}"><p style="margin:8px 2px 0;font-size:11.5px;font-weight:600;color:{{ pdfImportMsgColor }}">{{ pdfImportMsg }}</p></sc-if>
+                        <sc-if value="{{ pdfImportUndoShow }}" hint-placeholder-val="{{ false }}"><button onclick="{{ onPdfImportUndo }}" style="margin:6px 2px 0;border:none;background:none;padding:0;cursor:pointer;font-family:inherit;font-size:11.5px;font-weight:700;color:var(--vx-blue-dark);text-decoration:underline">Undo import</button></sc-if>
                         <button onclick="{{ onOpenSeason }}" style="margin-top:9px;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:rgba(124,77,255,.1);color:#7C4DFF;border:1.5px solid #7C4DFF;border-radius:11px;padding:10px;cursor:pointer;font-family:inherit;font-weight:700;font-size:12.5px"><i data-lucide="calendar-range" style="width:16px;height:16px"></i> Season plan · phases &amp; taper</button>
                       </div>
                       <sc-for list="{{ planSections }}" as="ps" hint-placeholder-count="4">
@@ -5320,6 +5331,7 @@ if ('serviceWorker' in navigator) {
                             <input value="{{ tpaceTime }}" oninput="{{ onTpaceTime }}" placeholder="Time e.g. 14:32.50" style="width:100%;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:11px 12px;font-family:var(--font-mono);font-size:14px;color:#0C1116;outline:none;box-sizing:border-box">
                           </sc-if>
                           <sc-if value="{{ tpaceErrShow }}" hint-placeholder-val="{{ false }}"><p style="margin:7px 2px 0;font-size:11.5px;color:#B42318;font-weight:600">{{ tpaceErr }}</p></sc-if>
+                          <sc-if value="{{ tpaceOkShow }}" hint-placeholder-val="{{ false }}"><p style="margin:7px 2px 0;font-size:11.5px;color:#0C7A4F;font-weight:700">{{ tpaceOk }}</p></sc-if>
                           <button onclick="{{ onTpaceLog }}" style="width:100%;margin-top:10px;background:var(--vx-blue);color:#fff;border:none;border-radius:11px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer">Save trial &amp; compute T-pace</button>
                         </div>
                         <sc-if value="{{ tpAnalysisShow }}" hint-placeholder-val="{{ true }}">
@@ -8628,6 +8640,15 @@ if ('serviceWorker' in navigator) {
                         <button onclick="{{ onForceSync }}" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:#0A0F1A;color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:12.5px;cursor:pointer"><i data-lucide="cloud-upload" style="width:16px;height:16px"></i>Sync now to database</button>
                         <sc-if value="{{ syncMsgShow }}" hint-placeholder-val="{{ false }}"><p style="margin:9px 2px 0;font-size:11.5px;font-weight:600;color:{{ syncMsgColor }}">{{ syncMsg }}</p></sc-if>
                       </div>
+                      <sc-if value="{{ tpRecoverShow }}" hint-placeholder-val="{{ false }}">
+                      <div style="background:#fff;border:1px solid #E5E9F0;border-radius:16px;padding:15px;box-shadow:0 2px 7px rgba(11,20,40,.05)">
+                        <p style="margin:0 0 4px;font-size:13px;font-weight:700;color:#0C1116">Recover lost T-pace tests</p>
+                        <p style="margin:0 0 10px;font-size:11.5px;color:#7A8296;line-height:1.4">Reads every nightly backup for 1000 m, 400 m, T30 and T20 trials the club no longer has, and puts them back. It only adds tests — none of today’s records are changed — and keeps an undo copy first.</p>
+                        <button onclick="{{ onTpRecoverCheck }}" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--vx-blue);color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer"><i data-lucide="history" style="width:16px;height:16px"></i> {{ tpRecoverCheckLabel }}</button>
+                        <sc-if value="{{ tpRecoverMsgShow }}" hint-placeholder-val="{{ false }}"><p style="margin:9px 2px 0;font-size:11.5px;font-weight:600;line-height:1.45;color:{{ tpRecoverMsgColor }}">{{ tpRecoverMsg }}</p></sc-if>
+                        <sc-if value="{{ tpRecoverCanRestore }}" hint-placeholder-val="{{ false }}"><button onclick="{{ onTpRecoverRestore }}" style="width:100%;margin-top:9px;display:flex;align-items:center;justify-content:center;gap:8px;background:#0C7A4F;color:#fff;border:none;border-radius:10px;padding:11px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer"><i data-lucide="rotate-ccw" style="width:16px;height:16px"></i> {{ tpRecoverRestoreLabel }}</button></sc-if>
+                      </div>
+                      </sc-if>
                       <div style="background:#fff;border:1px solid #E5E9F0;border-radius:16px;padding:15px;box-shadow:0 2px 7px rgba(11,20,40,.05)">
                         <p style="margin:0 0 4px;font-size:13px;font-weight:700;color:#0C1116">About this club</p>
                         <p style="margin:0;font-size:12px;color:#3A4152;line-height:1.7">Vortex SC · 9 squads · {{ swimmerTotal }} swimmers · {{ meetTotal }} meets on record</p>
@@ -9527,7 +9548,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14c';
+const VX_BUILD='2026-12-14g';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -14864,38 +14885,80 @@ class Component extends DCLogic {
     if(!(t100>0)) return [];
     return this.TPACE_LADDER.map(d=>({ label:d+'m', time:this.fmt(+((t100*d)/100).toFixed(2)) }));
   }
+  // Logging a trial.
+  //
+  // "Not saved — this phone's storage is full… enter it again" was shown on the club's phones for
+  // T30s that HAD reached the database. The verdict came from reading the trial back out of the
+  // phone's own storage, and these phones run within a few kilobytes of their 5 MB quota (the
+  // roster alone is 2.3 MB), so the local copy often could not be kept — while the write to the
+  // club, which never depended on it, went through. Coaches were told a saved test was lost and
+  // typed it in again. A real save, meanwhile, said nothing at all: the box just emptied.
+  //
+  // So the answer now comes from the database's own reply to this exact write, and it is always
+  // said, in green or in red. The trial is in memory and on screen either way; a write that did
+  // not land is queued and sent again the moment the device can, which is what the message says.
   tpaceLog(swId){ const S=this.state;
-    if(!swId) return this.setState({tpaceErr:'Pick a swimmer first.'});
+    if(!swId) return this.setState({tpaceErr:'Pick a swimmer first.', tpaceOk:''});
     const fixed=this.tpaceFixed(S.tpaceType);
+    let rec;
     if(fixed){
       const dist=parseFloat((S.tpaceDist||'').trim().replace(/[^0-9.]/g,''));
-      if(!isFinite(dist) || dist<=0) return this.setState({tpaceErr:'Enter the distance swum in metres, e.g. '+fixed.eg+'.'});
-      if(dist<fixed.min || dist>fixed.max) return this.setState({tpaceErr:'That does not look like a '+fixed.mins+'-minute distance. Enter total metres swum, between '+fixed.min+' and '+fixed.max+'.'});
+      if(!isFinite(dist) || dist<=0) return this.setState({tpaceErr:'Enter the distance swum in metres, e.g. '+fixed.eg+'.', tpaceOk:''});
+      if(dist<fixed.min || dist>fixed.max) return this.setState({tpaceErr:'That does not look like a '+fixed.mins+'-minute distance. Enter total metres swum, between '+fixed.min+' and '+fixed.max+'.', tpaceOk:''});
       const t100=this.tpaceComputeFixed(S.tpaceType, dist);
-      const rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, dist:+dist.toFixed(1), sec:fixed.sec, tpace100:+t100.toFixed(2)};
-      this.tpaceTests={...this.tpaceTests, [swId]:[rec, ...(this.tpaceTests[swId]||[])]};
-      this._saveJSON('vx_tpace', this.tpaceTests);
-      const bad=this._tpaceSaveProblem(swId, rec);
-      // The distance stays in the box when it did not land, so the coach can try again without
-      // reading it off a lap counter a second time.
-      return this.setState(bad ? {tpaceErr:bad} : {tpaceDist:'', tpaceErr:''});
+      rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, dist:+dist.toFixed(1), sec:fixed.sec, tpace100:+t100.toFixed(2)};
+    } else {
+      const sec=this.parseTimeStr(S.tpaceTime);
+      if(sec==null || sec<=0) return this.setState({tpaceErr:'Enter a valid time, e.g. 14:32.50', tpaceOk:''});
+      const t100=this.tpaceCompute(S.tpaceType, sec);
+      rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, sec:+sec.toFixed(2), tpace100:+t100.toFixed(2)};
     }
-    const sec=this.parseTimeStr(S.tpaceTime);
-    if(sec==null || sec<=0) return this.setState({tpaceErr:'Enter a valid time, e.g. 14:32.50'});
-    const t100=this.tpaceCompute(S.tpaceType, sec);
-    const rec={date:new Date().toISOString().slice(0,10), type:S.tpaceType, sec:+sec.toFixed(2), tpace100:+t100.toFixed(2)};
-    const list=[rec, ...(this.tpaceTests[swId]||[])];
-    this.tpaceTests={...this.tpaceTests, [swId]:list};
+    // Logging a trial that was deleted earlier today brings it back: the coach means it.
+    const del=this._tpDeleted(this.tpaceTests).filter(x=>x!==swId+'|'+this._tpSig(rec));
+    const next={...this.tpaceTests, [swId]:[rec, ...(this.tpaceTests[swId]||[]).filter(r=>this._tpSig(r)!==this._tpSig(rec))]};
+    if(del.length) next.__deleted=del; else delete next.__deleted;
+    this.tpaceTests=next;
     this._saveJSON('vx_tpace', this.tpaceTests);
-    const bad=this._tpaceSaveProblem(swId, rec);
-    this.setState(bad ? {tpaceErr:bad} : {tpaceTime:'', tpaceErr:''});
+    const L=this.tpaceTestLabels(rec);
+    const what=L.typeLabel+' · '+L.valueLabel+' · T-pace '+this.fmt(rec.tpace100)+'/100';
+    this.setState({tpaceDist:'', tpaceTime:'', tpaceErr:'', tpaceOk:'Saving '+what+'…'});
+    this._tpaceReportSave(swId, rec, what);
+  }
+  async _tpaceReportSave(swId, rec, what){
+    const p=window.__vxLastPush && window.__vxLastPush['vx_tpace'];
+    let res=null;
+    try{ res = p ? await Promise.race([p, new Promise(r=>setTimeout(()=>r({pending:true}), 20000))]) : null; }catch(e){ res=null; }
+    // The screen may have moved on to another swimmer; only speak about the one still open.
+    if(this.state.tpaceSwId!==swId) return;
+    if(res && res.ok) return this.setState({tpaceOk:'✓ Saved to the club — '+what, tpaceErr:''});
+    if(res && res.pending) return this.setState({tpaceOk:'Still sending '+what+' — it stays on this phone and finishes on its own.', tpaceErr:''});
+    let signedIn=true;
+    try{ const w=window.__vxWhyNotSaving && window.__vxWhyNotSaving(); if(w) signedIn=!!w.signedInToDatabase; }catch(e){}
+    if(!signedIn) return this.setState({tpaceOk:'', tpaceErr:'Kept on this phone but NOT yet sent to the club — the database sign-in has expired. Sign in again and it goes up on its own. Do not enter it again.'});
+    const why=(res && res.why) || 'it could not be sent from this device';
+    this.setState({tpaceOk:'', tpaceErr:'Kept on this phone, not yet in the club’s copy: '+why+'. It is sent again automatically — do not enter it again.'});
   }
   // The union of what the club holds and what this device holds, per swimmer, newest first.
   // Trials carry no id, so two records are the same record when every measured field matches —
   // date, test, time and distance. Logging the same test twice on one day is not a thing a coach
   // does by accident, and a duplicate would be visible and deletable; a lost test is neither.
+  // Two records are the same trial when every measured field matches; trials carry no id.
+  _tpSig(r){ return [r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|'); }
+  // Deleting a trial never stuck. Every merge is a union — that is what stops one coach's phone
+  // erasing another's tests — so a trial removed on one phone came straight back from the club's
+  // copy, or from any phone that still had it. A deletion is now recorded as a tombstone in the
+  // same document ("__deleted": ["swId|signature"]), every merge carries the tombstones along, and
+  // a tombstoned trial is dropped wherever it turns up.
+  _tpDeleted(doc){ const d=doc && doc.__deleted; return Array.isArray(d) ? d.filter(x=>typeof x==='string') : []; }
+  _tpaceApplyDeleted(doc){
+    const del=new Set(this._tpDeleted(doc)); const out={};
+    Object.keys(doc||{}).forEach(sw=>{ if(sw==='__deleted') return; const list=doc[sw];
+      out[sw]=Array.isArray(list) ? list.filter(r=>r && typeof r==='object' && !del.has(sw+'|'+this._tpSig(r))) : list; });
+    if(del.size) out.__deleted=[...del].slice(-2000);
+    return out;
+  }
   _tpaceMerged(theirs, mine){
-    const out={...(theirs||{})}, sig=r=>[r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|');
+    const out={...(theirs||{})}, sig=r=>this._tpSig(r);
     let added=0;
     // The copy the pull replaced counts as this device's too, and on the phone that lost the
     // 5 September test it was the only one left: the pull had already written the club's document
@@ -14903,8 +14966,11 @@ class Component extends DCLogic {
     // rescue it. __vxprev_ is the net that was already there — 282 bytes, far inside its 256 KB
     // limit — and nothing was reading it unless the key had vanished entirely, which it had not.
     let prev=null; try{ prev=JSON.parse(localStorage.getItem('__vxprev_vx_tpace')||'null'); }catch(e){}
+    const tomb=new Set([...this._tpDeleted(theirs), ...this._tpDeleted(mine), ...this._tpDeleted(prev)]);
+    const tombBefore=this._tpDeleted(theirs).length;
     [mine, prev].forEach(src=>{ Object.keys(src||{}).forEach(sw=>{
-      const m=(src[sw]||[]), t=(out[sw]||[]);
+      if(sw==='__deleted') return;
+      const m=(src[sw]||[]).filter(r=>r && typeof r==='object' && !tomb.has(sw+'|'+sig(r))), t=(out[sw]||[]);
       const have={}; t.forEach(r=>{ have[sig(r)]=true; });
       const extra=m.filter(r=>r && !have[sig(r)]);
       if(extra.length){ added+=extra.length;
@@ -14913,40 +14979,53 @@ class Component extends DCLogic {
     // Put the union back on the device, so the copy the next pull reads from is the complete one
     // and the trial is not depending on this tab staying open. Only when something was actually
     // rescued — an unconditional save here would push on every pull.
-    if(added) { try{ this._saveJSON('vx_tpace', out); }catch(e){} }
-    return out;
+    if(tomb.size) out.__deleted=[...tomb];
+    const clean=this._tpaceApplyDeleted(out);
+    if(added || tomb.size>tombBefore) { try{ this._saveJSON('vx_tpace', clean); }catch(e){} }
+    return clean;
   }
-  // Did that trial actually get kept anywhere? The screen used to answer yes on the strength of
-  // an in-memory assignment: the analysis card appeared, the field cleared, and on 5 September a
-  // coach logged a T30 three times and watched it vanish on every refresh while the club's
-  // database went sixty-five minutes without a single T-pace write. A full phone and an expired
-  // sign-in both look exactly like a working one until the reload throws the day away.
-  //
-  // So the save is read back, and when it did not land the coach is told which of the two it was
-  // — the only two things that stop a write here, and they need different actions.
-  _tpaceSaveProblem(swId, rec){
-    const sig=r=>[r&&r.date, r&&r.type, r&&r.sec, r&&r.dist, r&&r.tpace100].join('|');
-    let onDevice=false;
+  // ---- Recovering T-pace trials from the nightly backups (Admin → Settings) ----
+  // See src/app/api/backup/restore-tpace/route.ts: read every snapshot, offer back what the club's
+  // copy has lost, add only. Two taps on purpose — the second carries the count the first showed.
+  async _tpRecoverCall(method, qs){
+    const tok=(window.__VX_AUTH && window.__VX_AUTH.token)||'';
+    if(!tok) return {error:'Sign in again first — this needs your database sign-in.'};
     try{
-      const raw=localStorage.getItem('vx_tpace');
-      const back=raw?JSON.parse(raw):null;
-      onDevice=!!(back && Array.isArray(back[swId]) && back[swId].some(r=>sig(r)===sig(rec)));
-    }catch(e){ onDevice=false; }
-    if(!onDevice){
-      return 'Not saved — this phone\u2019s storage is full, so the trial could not be kept. '
-           + 'Close some other tabs or clear website data for this site, then enter it again.';
-    }
-    // It is on the device. Whether it reached the club is a separate question, and a trial that
-    // only exists on one phone is one refresh away from the club never seeing it.
-    let signedIn=true;
-    try{ const w=window.__vxWhyNotSaving && window.__vxWhyNotSaving(); if(w) signedIn=!!w.signedInToDatabase; }catch(e){}
-    if(!signedIn){
-      return 'Saved on this phone, but NOT sent to the club \u2014 the database sign-in has expired. '
-           + 'Sign in again and it will go up on its own.';
-    }
-    return '';
+      const r=await fetch('/api/backup/restore-tpace'+(qs||''), {method, headers:{'Authorization':'Bearer '+tok}, cache:'no-store'});
+      const j=await r.json().catch(()=>null);
+      if(!r.ok || !j || j.error) return {error:(j&&j.error)||('HTTP '+r.status), count:j&&j.count};
+      return j;
+    }catch(e){ return {error:'Could not reach the server — check the connection.'}; }
   }
-  tpaceDelete(swId, idx){ const list=(this.tpaceTests[swId]||[]).slice(); list.splice(idx,1); this.tpaceTests={...this.tpaceTests, [swId]:list}; this._saveJSON('vx_tpace', this.tpaceTests); this.forceUpdate(); }
+  _tpRecoverSummary(j){
+    const t=j.byType||{}, part=[['t30','T30'],['t20','T20'],['1000','1000 m'],['400','400 m']].filter(([k])=>t[k]).map(([k,l])=>t[k]+' '+l);
+    return part.join(' · ')+' for '+j.swimmers+' swimmer'+(j.swimmers===1?'':'s');
+  }
+  async tpRecoverCheck(){
+    this.setState({tpRecoverBusy:'check', tpRecoverMsg:'', tpRecoverFound:null});
+    const j=await this._tpRecoverCall('GET');
+    if(j.error) return this.setState({tpRecoverBusy:null, tpRecoverOk:false, tpRecoverMsg:j.error});
+    const cover='Read '+j.scanned+' of '+j.of+' nightly backups'+(j.oldest?(' (back to '+String(j.oldest).replace(/^backup-|\.json$/g,'')+')'):'')+'.';
+    if(!j.count) return this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:null,
+      tpRecoverMsg:cover+' Nothing is missing — every test in the backups is in the club\u2019s record.'});
+    this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:j,
+      tpRecoverMsg:cover+' Found '+j.count+' test'+(j.count===1?'':'s')+' the club no longer has: '+this._tpRecoverSummary(j)+'.'});
+  }
+  async tpRecoverRestore(){
+    const f=this.state.tpRecoverFound; if(!f || !f.count) return;
+    this.setState({tpRecoverBusy:'restore'});
+    const j=await this._tpRecoverCall('POST', '?confirm='+f.count);
+    if(j.error) return this.setState({tpRecoverBusy:null, tpRecoverOk:false, tpRecoverFound:null,
+      tpRecoverMsg:j.error+(j.count!=null?' ('+j.count+' now)':'')});
+    // Pull straight away so this device shows them; every other device picks them up on its own.
+    try{ this._refetchAll && this._refetchAll(); }catch(e){}
+    this.setState({tpRecoverBusy:null, tpRecoverOk:true, tpRecoverFound:null,
+      tpRecoverMsg:'\u2713 Put back '+j.restored+' test'+(j.restored===1?'':'s')+' ('+this._tpRecoverSummary(j)+'). They show on the T-Pace and Boards screens on every device.'});
+  }
+  tpaceDelete(swId, idx){ const list=(this.tpaceTests[swId]||[]).slice(); const gone=list.splice(idx,1)[0];
+    const del=this._tpDeleted(this.tpaceTests); if(gone) del.push(swId+'|'+this._tpSig(gone));
+    this.tpaceTests={...this.tpaceTests, [swId]:list, __deleted:[...new Set(del)]};
+    this._saveJSON('vx_tpace', this.tpaceTests); this.forceUpdate(); }
   _swMeta(swId){ const base=this.swimmerMeta[swId] || {sponsored:false, docs:{birth:false, id:false, medical:false}, inbody:[]};
     // Sponsorship comes from the swimmer_sponsors table, cached in sponsoredMap. Reading code
     // keeps using meta.sponsored unchanged.
@@ -15413,6 +15492,11 @@ class Component extends DCLogic {
     const c=(this._signCache=this._signCache||{})[path];
     const now=Date.now();
     if(c && c.url && c.exp>now) return c.url;
+    // A file the store says is not there. Two references on the live club (a staff photo and a
+    // race video whose uploads never finished) were asked about on every render of every device,
+    // each answered 400 "Object not found" — the same question, the same answer, all day. Asking
+    // again cannot make the file exist, so the answer is remembered for ten minutes.
+    if(c && c.missing && c.exp>now) return url||'';
     // Not signed yet, or close to expiring. Ask, and meanwhile hand back what we have — the
     // stored URL still works while the bucket is public, and once it is private this is a
     // broken image for one render rather than for ever.
@@ -15432,7 +15516,16 @@ class Component extends DCLogic {
       method:'POST',
       headers:{'apikey':this._sbAnon(), 'Authorization':'Bearer '+tok, 'Content-Type':'application/json'},
       body:JSON.stringify({expiresIn:life})
-    }).then(r=>r.ok?r.json():null).then(j=>{
+    }).then(r=>{
+      if(r.ok) return r.json();
+      // 400/404 from the sign endpoint is the object not existing — not a sign-in problem (that is
+      // 401/403) and not the network. Remember it so the next render does not ask again.
+      if(r.status===400 || r.status===404){
+        this._signCache=this._signCache||{};
+        this._signCache[path]={url:'', missing:true, exp:Date.now()+600000};
+      }
+      return null;
+    }).then(j=>{
       const rel=j && (j.signedURL||j.signedUrl);
       if(!rel) return null;
       this._signCache=this._signCache||{};
@@ -21812,148 +21905,362 @@ class Component extends DCLogic {
     const meta={ clubName:(this.brandConfig&&this.brandConfig.clubName)||'Vortex Swimming Club', squadName:sq.name, printDate:dl, title:rec.title||plan.title||'Session', zoneLabel:rec.zone||plan.zone||'', coach:sq.coach||'', startTime:rec.time||plan._time||'' };
     this._openPlanSheet((rec.title||'Session')+' — '+sq.name, this._planSheetHTML(plan, sq, meta));
   }
+  // ---- Importing a session plan from a file ----
+  //
+  // Coaches bring plans in every layout there is — another club's template, a Word table saved
+  // as PDF, a photo of a printed sheet. This screen only ever understood two: the app's own PDF
+  // export and one older format, so every other plan ended at "Couldn't find any sets in this
+  // PDF" and was typed in again by hand.
+  //
+  // The app's own exports are still read here, on the phone, instantly and offline — that reader
+  // is exact for the layout it was written for. Anything else, and any photo, goes to
+  // /api/plans/read, which reads the plan the way a coach does and returns sets already in this
+  // app's shape: reps × distance, stroke, zone, send-off, rest, equipment. Either way the plan
+  // that was there before is kept, and Undo puts it back.
+  async _pdfLines(file){
+    if(!window.pdfjsLib) throw new Error('PDF engine unavailable');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await file.arrayBuffer();
+    const doc = await window.pdfjsLib.getDocument({data:buf}).promise;
+    let rows=[];
+    for(let i=1;i<=doc.numPages;i++){
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      let curY=null, curRow=[];
+      const flushRow=()=>{ if(!curRow.length) return;
+        curRow.sort((a,b)=>a.x-b.x);
+        let s=''; let prevEnd=null;
+        curRow.forEach(it=>{
+          if(prevEnd!=null){ const gap=it.x-prevEnd; s += (gap>18) ? '\t' : ' '; }
+          s += it.str; prevEnd = it.x + it.w;
+        });
+        // Where the row starts on the page: the only sign of which sets sit inside a "3×" bracket.
+        rows.push({s, x: (curRow.find(it=>String(it.str).trim())||curRow[0]).x});
+        curRow=[];
+      };
+      content.items.forEach(it=>{
+        const y=Math.round(it.transform[5]);
+        if(curY===null || Math.abs(y-curY)>3){ flushRow(); curY=y; }
+        curRow.push({str:it.str, x:it.transform[4], w:(it.width||0)});
+      });
+      flushRow();
+    }
+    rows = rows.map(r=>({s:r.s.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim(), x:r.x})).filter(r=>r.s);
+    const lines = rows.map(r=>r.s);
+    lines.xs = rows.map(r=>r.x);
+    return lines;
+  }
+  // The session sheet this app prints today, read back exactly.
+  //
+  // Coach Chafik's "Vortex_BB1_W1_S1_Mon14.pdf" is this app's own sheet: a header with the
+  // session's total ("5,200 METRES"), sections headed "WARM-UP · 600m 6:30 PM", and every set as
+  // a head line ("12×50m 25 drill / 25 swim…"), a details line ("EN1  Stroke: FREE  Type: Drill,
+  // Swim  Tools: Snorkel  @ 1:05"), its clock time and its metres. The reader below was written
+  // for the layout before that one; on this sheet it found 2,150 m of 5,200, named sections after
+  // set descriptions and ran the whole main set and cool-down together into one set.
+  //
+  // A "3×" bracket on the sheet repeats only the sets inside it. Here it wraps two of the main
+  // set's four sets, while this app repeats whole sections — so the bracketed sets become a
+  // section of their own with that many rounds, and the sets after it continue the main set.
+  // Which sets are inside is read from their indent (`xs`, the x of each line's first word).
+  //
+  // Nothing is taken on trust: the metres it reads must add up to the total the sheet itself
+  // prints, or it returns null and the plan goes to the reader that understands any layout.
+  _parseVortexExport(lines, xs){
+    xs = Array.isArray(xs) ? xs : [];
+    const TIME=/^\d{1,2}:\d{2}\s*[AP]M$/i;
+    const SEC=/^([A-Za-z][A-Za-z0-9 \-\/&']*?)\s*·\s*([\d,]+)\s*m(?:\s+\d{1,2}:\d{2}\s*[AP]M)?$/;
+    const HEAD=/^(?:(\d+)\s*[×x]\s*\(\s*(\d+)\s*[×x]\s*(\d+)\s*\)|(\d+)\s*[×x]\s*(\d+)|(\d+))\s*m\b\s*(.*)$/;
+    const isMeta=l=>/(^|\s|\t)(Stroke|Type|Tools|Focus|Rest|Groups|Swimmers):/.test(l) || /^(EN[123]|SP[123]|REC)\b(\t|\s*$)/.test(l);
+    const title=s=>String(s).toLowerCase().replace(/(^|[\s\-\/])([a-z])/g,(m,a,b)=>a+b.toUpperCase());
+    let printed=0, planTitle='';
+    for(let i=0;i<lines.length-1;i++){
+      if(/^metres$/i.test(lines[i+1]) && /^[\d,]+$/.test(lines[i])){ printed=parseInt(lines[i].replace(/,/g,''),10); break; }
+    }
+    // The big title sits between the "SESSION · …" line and the "Coach …" line.
+    const sIdx=lines.findIndex(l=>/^SESSION\s*·/i.test(l));
+    if(sIdx>=0 && lines[sIdx+1] && !/^coach\b/i.test(lines[sIdx+1]) && !TIME.test(lines[sIdx+1])) planTitle=lines[sIdx+1].slice(0,80);
+
+    const sections=[]; let sec=null, set=null, expectTotal=false, seenSection=false;
+    const closeSet=()=>{ if(set && sec){ sec.items.push(set); } set=null; };
+    for(let i=0;i<lines.length;i++){
+      const raw=lines[i], x=xs[i];
+      const sm=raw.match(SEC);
+      if(sm && /[A-Z]{3}/.test(sm[1])){ closeSet(); sec={title:title(sm[1].trim()), printed:parseInt(sm[2].replace(/,/g,''),10), items:[], brackets:[]}; sections.push(sec); seenSection=true; expectTotal=false; continue; }
+      if(!seenSection) continue;
+      if(/^vortex swimming club$/i.test(raw) || /VORTEX SWIMMING CLUB$/.test(raw)) { closeSet(); break; }
+      if(TIME.test(raw)){ expectTotal=true; continue; }
+      const rep=raw.match(/^(\d{1,2})\s*[×x]$/);
+      if(rep){ closeSet(); if(sec) sec.brackets.push(parseInt(rep[1],10)); continue; }
+      if(expectTotal && /^[\d,]+\s*m$/.test(raw)){ expectTotal=false; closeSet(); continue; }
+      if(set && isMeta(raw)){
+        // A total printed on the same row as the details ("…@ 1:50\t100m") is not part of them.
+        let m=raw.replace(/\t[\d,]+\s*m$/,'');
+        const z=m.match(/^(EN[123]|SP[123]|REC)\b/); if(z){ set.zone=z[1]; m=m.slice(z[0].length); }
+        const field=(name)=>{ const r=new RegExp(name+':\\s*(.*?)(?=\\s+(?:Stroke|Type|Tools|Focus|Rest|Groups|Swimmers):|\\s+@\\s*\\d|\\s+HR\\s|\\t|$)'); const f=m.match(r); return f?f[1].trim():''; };
+        const strokes=field('Stroke'); if(strokes) set.strokes=strokes.split('/').map(s=>s.trim().toUpperCase()).filter(s=>['FREE','FLY','BK','BR','IM'].includes(s));
+        if(strokes && /choice|1st|other/i.test(strokes)) set.txt=(set.txt?set.txt+' · ':'')+strokes.split('/').filter(s=>!['FREE','FLY','BK','BR','IM'].includes(s.trim().toUpperCase())).join('/').toLowerCase();
+        const types=field('Type'); if(types) set.types=types.split(',').map(s=>title(s.trim())).filter(s=>['Swim','Drill','Kick','Pull','Scull'].includes(s));
+        if(types && /dive/i.test(types)) set.txt=(set.txt?set.txt+' · ':'')+'dive';
+        const tools=field('Tools'); if(tools) set.equip=tools.split(',').map(s=>s.trim()).map(s=>/^pull ?buoy$/i.test(s)?'Pull buoy':title(s)).filter(s=>['Fins','Paddles','Pull buoy','Kickboard','Snorkel','Band'].includes(s));
+        const focus=field('Focus'); if(focus) set.labels=focus.split(',').map(s=>s.trim()).filter(Boolean);
+        const rest=field('Rest'); if(rest) set.rest=rest;
+        const so=m.match(/@\s*(\d{1,2}:\d{2}|:\d{2})/); if(so) set.sendoff=so[1];
+        const hr=m.match(/HR\s*(\d{2,3})(?:\s*-\s*(\d{2,3}))?/); if(hr) set.hr=hr[1]+(hr[2]?'-'+hr[2]:'');
+        continue;
+      }
+      const h=raw.match(HEAD);
+      if(h){
+        closeSet();
+        let reps=1, dist=0, circuit=1;
+        if(h[1]){ circuit=+h[1]; reps=+h[2]; dist=+h[3]; } else if(h[4]){ reps=+h[4]; dist=+h[5]; } else dist=+h[6];
+        let txt=(h[7]||'').trim();
+        const so=txt.match(/^@\s*(\d{1,2}:\d{2}|:\d{2})\s*/); let sendoff='';
+        if(so){ sendoff=so[1]; txt=txt.slice(so[0].length); }
+        set={reps, dist, circuit, txt, equip:[], types:['Swim'], strokes:[], labels:[], zone:'', rest:'', sendoff, hr:'', x};
+        expectTotal=false;
+        continue;
+      }
+      // Anything else inside a set is more of its description (a head line that wrapped).
+      if(set && !isMeta(raw)) set.txt=(set.txt?set.txt+' ':'')+raw;
+    }
+    closeSet();
+    if(!sections.length) return null;
+
+    // Brackets → rounds. The sets inside a bracket are the ones indented past the section's
+    // own sets; one bracket per run of indented sets, in order.
+    const out=[];
+    for(const s of sections){
+      const items=s.items.filter(it=>it.dist>0);
+      if(!items.length) continue;
+      const base=Math.min(...items.map(it=>typeof it.x==='number'?it.x:Infinity));
+      const inside=it=>typeof it.x==='number' && isFinite(base) && it.x>base+8;
+      const runs=[]; let cur=null;
+      items.forEach(it=>{ const k=inside(it); if(!cur || cur.inside!==k){ cur={inside:k, sets:[]}; runs.push(cur); } cur.sets.push(it); });
+      let b=0, part=0;
+      runs.forEach(r=>{
+        let rounds=1; if(r.inside){ rounds=s.brackets[b++]||1; }
+        if(!r.inside && runs.length===1 && s.brackets.length===1 && items.every(it=>!inside(it))) rounds=s.brackets[0];
+        out.push({title: part++ ? s.title+' (cont.)' : s.title, rounds,
+          sets:r.sets.map(it=>{ const o={...it}; delete o.x; if(o.circuit<=1) delete o.circuit; return o; })});
+      });
+    }
+    const secMetres=sec=>sec.sets.reduce((a,st)=>a+st.reps*st.dist*(st.circuit||1),0)*(sec.rounds||1);
+    const total=out.reduce((a,sec)=>a+secMetres(sec),0);
+    // The sheet's own arithmetic is the test of the reading.
+    if(!printed || total!==printed) return null;
+    return {sections:out, title:planTitle, total};
+  }
+
+  // The on-phone reader for the app's own export (and the older synthetic format). Returns
+  // {usable, total, capturedTitle} or null when it finds nothing it recognises.
+  _parsePlanLinesLocal(lines){
+    lines = lines.map(l=>l.replace(/generated\s*from\s*the\s*vortex\s*sc\s*coaching\s*app/ig,'').replace(/vortex\s*swimming\s*club/ig,'').replace(/--\s*\d+\s*of\s*\d+\s*--/ig,'').trim());
+    lines = lines.filter(l=>l && !/^generated from/i.test(l) && !/^vortex swimming$/i.test(l) && !/^club$/i.test(l) && !/^S\s+E\s+S\s+S\s+I\s+O\s+N/i.test(l));
+    if(!lines.length) return null;
+
+    const equipWords=['fins','paddles','pull buoy','buoy','kickboard','board','snorkel','band'];
+    const equipMap={buoy:'Pull buoy','pull buoy':'Pull buoy',board:'Kickboard',kickboard:'Kickboard',fins:'Fins',paddles:'Paddles',snorkel:'Snorkel',band:'Band'};
+    const typeWords=[['drill','Drill'],['scull','Scull'],['sculling','Scull'],['kick','Kick'],['pull','Pull'],['swim','Swim'],['freestyle','Swim'],['backstroke','Swim'],['breaststroke','Swim'],['butterfly','Swim'],['medley','Swim']];
+
+    const timeMarkerRe=/^\d{1,2}:\d{2}\s*[AP]M$/i;
+    const isModeB = lines.some(l=>timeMarkerRe.test(l));
+    const sections=[]; let curSec=null; let curSet=null; let capturedTitle='';
+    const pushSet=()=>{ if(curSet && curSec){ curSec.sets.push(curSet); } curSet=null; };
+
+    if(isModeB){
+      // Real coach-export format: time-of-day + running-volume lines delimit sections.
+      // Structure per section: [title-set line][subtitle line][TIME][VOLUME][set]...[set]
+      const volumeOnlyRe=/^[\d,]{2,6}$/;
+      const headerBlockRe=/(^[A-Za-z]{3},\s)|(\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M)|(^◦)|(^group:)|(^session summary)|(^vortex sc\b)/i;
+      const weekSessionRe=/week\s*\d+.*session\s*\d+/i;
+      lines.forEach(l=>{ if(!capturedTitle && weekSessionRe.test(l)) capturedTitle = l.replace(/^◦\s*/,'').trim(); });
+      const cleanLines = lines.filter(l=>!headerBlockRe.test(l));
+      const setLineB=/^(\d+)\s*[\u00d7x]\s*([\d,]+)\s*m?\s*(?:@\s*([\d:]+'?))?\s*[\t\-\u2013\u2014:]*\s*(.*)$/i;
+
+      for(let idx=0; idx<cleanLines.length; idx++){
+        const line=cleanLines[idx];
+        const sm=line.match(setLineB);
+        if(sm && sm[4] && sm[4].trim()){
+          const nextL=cleanLines[idx+1], next2L=cleanLines[idx+2];
+          const nextIsSubtitle = nextL!=null && !setLineB.test(nextL) && !timeMarkerRe.test(nextL) && !volumeOnlyRe.test(nextL);
+          const next2IsTime = next2L!=null && timeMarkerRe.test(next2L);
+          const reps=parseInt(sm[1],10)||1;
+          const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
+          const interval=sm[3]||'';
+          let txt=sm[4].trim();
+          if(nextIsSubtitle && next2IsTime){
+            pushSet();
+            curSec={title:txt, sets:[]}; sections.push(curSec);
+            txt = nextL.trim();
+            idx += 3; // skip subtitle, TIME, VOLUME
+            curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+            continue;
+          }
+          if(!curSec){ curSec={title:'Session', sets:[]}; sections.push(curSec); }
+          pushSet();
+          curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+          continue;
+        }
+        if(timeMarkerRe.test(line) || volumeOnlyRe.test(line)) continue;
+        if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
+      }
+      pushSet();
+    } else {
+      // Legacy synthetic format: ALL-CAPS section headers ending in "· <dist>m"
+      const secHeadRe=/^([A-Z0-9][A-Z0-9 .,\-\u2013&\/']{2,60}?)\s*[\u00b7\-]\s*([\d,]+)\s*m$/;
+      const setStartRe=/^(?:(\d+)\s*[\u00d7x]\s*)?([\d,]+)\s*m\b\s*(?:@\s*([\d:]+'?))?\s*(.*)$/i;
+
+      lines.forEach(line=>{
+        const hm=line.match(secHeadRe);
+        if(hm && !/^\d/.test(line) && line===line.replace(/[a-z]/g,(c)=>c)){
+          pushSet();
+          curSec={title: hm[1].trim().replace(/\s+/g,' '), sets:[]};
+          sections.push(curSec);
+          return;
+        }
+        const sm=line.match(setStartRe);
+        if(sm && curSec){
+          pushSet();
+          const reps=parseInt(sm[1],10)||1;
+          const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
+          const interval=sm[3]||'';
+          let rest=sm[4]||'';
+          curSet={dist, txt:rest.trim(), equip:[], types:[], rest:'', _reps:reps, _interval:interval};
+          return;
+        }
+        if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
+      });
+      pushSet();
+    }
+
+    // post-process each set: extract equipment, rest note, type tags; fold reps/interval into txt prefix
+    sections.forEach(sec=>{
+      sec.sets = sec.sets.filter(s=>s.dist>0 && s.dist<=3000).map(s=>{
+        let txt=s.txt;
+        const low0=txt.toLowerCase();
+        equipWords.forEach(w=>{ if(new RegExp('\\b'+w+'s?\\b','i').test(txt)){ const g=equipMap[w]; if(g && !s.equip.includes(g)) s.equip.push(g); } });
+        txt = txt.replace(/\bfins\b/ig,'').replace(/\bpaddles\b/ig,'').replace(/\bpull buoy\b/ig,'').replace(/\bkickboard\b/ig,'').replace(/\bsnorkel\b/ig,'').replace(/\bband\b/ig,'');
+        const restM=txt.match(/rest\s*([\d:]+'?\"?)/i);
+        if(restM){ s.rest="Rest "+restM[1]; txt=txt.replace(restM[0],''); }
+        typeWords.forEach(([w,label])=>{ if(new RegExp('\\b'+w+'\\b','i').test(txt) && !s.types.includes(label)) s.types.push(label); });
+        if(!s.types.length) s.types.push('Swim');
+        txt=txt.replace(/\s{2,}/g,' ').replace(/\s+([.,])/g,'$1').trim();
+        let prefix = s._reps>1 ? (s._reps+'\u00d7') : '';
+        if(s._interval) prefix += (prefix?' ':'')+'@ '+s._interval;
+        const finalTxt = prefix ? (prefix+' '+txt).trim() : txt;
+        return {dist:s.dist*s._reps, txt:finalTxt||'Set', equip:s.equip, types:s.types, rest:s.rest};
+      });
+    });
+    const usable = sections.filter(s=>s.sets.length);
+    const total = usable.reduce((a,s)=>a+s.sets.reduce((x,y)=>x+y.dist,0),0);
+    if(!usable.length || !total) return null;
+
+    return {usable, total, capturedTitle};
+  }
+  // Ask the server to read a plan in any layout. {ok:true, plan} or {ok:false, error}.
+  async _readPlanOnServer(file, isImg, lines){
+    const tok=(window.__VX_AUTH && window.__VX_AUTH.token)||'';
+    if(!tok) return {ok:false, error:'Sign in again to import plans in other layouts.'};
+    let body;
+    try{
+      if(isImg){
+        body={image: await this._sheetToJpeg(file, 2000, 0.85), mime:'image/jpeg'};
+      } else if(file.size <= 3000000){
+        const dataUrl=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>rej(new Error('read')); fr.readAsDataURL(file); });
+        body={pdf:String(dataUrl)};
+      } else {
+        // Over what one request can carry. The words are what matter, and they were already
+        // taken out of the PDF on this phone.
+        body={text:(lines||[]).join('\n')};
+      }
+    }catch(e){ return {ok:false, error:'Could not open that file on this device.'}; }
+    const ctl=(typeof AbortController!=='undefined') ? new AbortController() : null;
+    const timer=setTimeout(()=>{ try{ ctl && ctl.abort(); }catch(e){} }, 58000);
+    try{
+      const r=await fetch('/api/plans/read', {method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},
+        body:JSON.stringify(body), signal: ctl?ctl.signal:undefined});
+      const j=await r.json().catch(()=>null);
+      if(!r.ok || !j || j.error) return {ok:false, error:(j&&j.error)||('The plan reader returned HTTP '+r.status)};
+      if(!Array.isArray(j.sections) || !j.sections.length) return {ok:false, error:'No sets could be found in that file.'};
+      return {ok:true, plan:j};
+    }catch(e){
+      const aborted=e && (e.name==='AbortError' || /abort/i.test(e.message||''));
+      return {ok:false, error: aborted ? 'The plan reader took too long — try a shorter PDF.' : 'Could not reach the plan reader — check the connection and try again.'};
+    }finally{ clearTimeout(timer); }
+  }
   async handlePdfImport(e, squadId){
     const file = e.target.files && e.target.files[0];
     e.target.value='';
     if(!file) return;
-    this.setState({pdfImportBusy:true, pdfImportMsg:'Reading PDF\u2026', pdfImportOk:true});
-    try{
-      if(!window.pdfjsLib) throw new Error('PDF engine unavailable');
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-      const buf = await file.arrayBuffer();
-      const doc = await window.pdfjsLib.getDocument({data:buf}).promise;
-      let lines=[];
-      for(let i=1;i<=doc.numPages;i++){
-        const page = await doc.getPage(i);
-        const content = await page.getTextContent();
-        let curY=null, curRow=[];
-        const flushRow=()=>{ if(!curRow.length) return;
-          curRow.sort((a,b)=>a.x-b.x);
-          let s=''; let prevEnd=null;
-          curRow.forEach(it=>{
-            if(prevEnd!=null){ const gap=it.x-prevEnd; s += (gap>18) ? '\t' : ' '; }
-            s += it.str; prevEnd = it.x + it.w;
-          });
-          lines.push(s);
-          curRow=[];
-        };
-        content.items.forEach(it=>{
-          const y=Math.round(it.transform[5]);
-          if(curY===null || Math.abs(y-curY)>3){ flushRow(); curY=y; }
-          curRow.push({str:it.str, x:it.transform[4], w:(it.width||0)});
-        });
-        flushRow();
-      }
-      lines = lines.map(l=>l.replace(/[ ]+/g,' ').replace(/\t /g,'\t').replace(/ \t/g,'\t').trim()).filter(Boolean);
-      lines = lines.map(l=>l.replace(/generated\s*from\s*the\s*vortex\s*sc\s*coaching\s*app/ig,'').replace(/vortex\s*swimming\s*club/ig,'').replace(/--\s*\d+\s*of\s*\d+\s*--/ig,'').trim());
-      lines = lines.filter(l=>l && !/^generated from/i.test(l) && !/^vortex swimming$/i.test(l) && !/^club$/i.test(l) && !/^S\s+E\s+S\s+S\s+I\s+O\s+N/i.test(l));
-      if(!lines.length) throw new Error('No readable text found in this PDF');
-
-      const equipWords=['fins','paddles','pull buoy','buoy','kickboard','board','snorkel','band'];
-      const equipMap={buoy:'Pull buoy','pull buoy':'Pull buoy',board:'Kickboard',kickboard:'Kickboard',fins:'Fins',paddles:'Paddles',snorkel:'Snorkel',band:'Band'};
-      const typeWords=[['drill','Drill'],['scull','Scull'],['sculling','Scull'],['kick','Kick'],['pull','Pull'],['swim','Swim'],['freestyle','Swim'],['backstroke','Swim'],['breaststroke','Swim'],['butterfly','Swim'],['medley','Swim']];
-
-      const timeMarkerRe=/^\d{1,2}:\d{2}\s*[AP]M$/i;
-      const isModeB = lines.some(l=>timeMarkerRe.test(l));
-      const sections=[]; let curSec=null; let curSet=null; let capturedTitle='';
-      const pushSet=()=>{ if(curSet && curSec){ curSec.sets.push(curSet); } curSet=null; };
-
-      if(isModeB){
-        // Real coach-export format: time-of-day + running-volume lines delimit sections.
-        // Structure per section: [title-set line][subtitle line][TIME][VOLUME][set]...[set]
-        const volumeOnlyRe=/^[\d,]{2,6}$/;
-        const headerBlockRe=/(^[A-Za-z]{3},\s)|(\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M)|(^◦)|(^group:)|(^session summary)|(^vortex sc\b)/i;
-        const weekSessionRe=/week\s*\d+.*session\s*\d+/i;
-        lines.forEach(l=>{ if(!capturedTitle && weekSessionRe.test(l)) capturedTitle = l.replace(/^◦\s*/,'').trim(); });
-        const cleanLines = lines.filter(l=>!headerBlockRe.test(l));
-        const setLineB=/^(\d+)\s*[\u00d7x]\s*([\d,]+)\s*m?\s*(?:@\s*([\d:]+'?))?\s*[\t\-\u2013\u2014:]*\s*(.*)$/i;
-
-        for(let idx=0; idx<cleanLines.length; idx++){
-          const line=cleanLines[idx];
-          const sm=line.match(setLineB);
-          if(sm && sm[4] && sm[4].trim()){
-            const nextL=cleanLines[idx+1], next2L=cleanLines[idx+2];
-            const nextIsSubtitle = nextL!=null && !setLineB.test(nextL) && !timeMarkerRe.test(nextL) && !volumeOnlyRe.test(nextL);
-            const next2IsTime = next2L!=null && timeMarkerRe.test(next2L);
-            const reps=parseInt(sm[1],10)||1;
-            const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
-            const interval=sm[3]||'';
-            let txt=sm[4].trim();
-            if(nextIsSubtitle && next2IsTime){
-              pushSet();
-              curSec={title:txt, sets:[]}; sections.push(curSec);
-              txt = nextL.trim();
-              idx += 3; // skip subtitle, TIME, VOLUME
-              curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-              continue;
-            }
-            if(!curSec){ curSec={title:'Session', sets:[]}; sections.push(curSec); }
-            pushSet();
-            curSet={dist, txt, equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-            continue;
-          }
-          if(timeMarkerRe.test(line) || volumeOnlyRe.test(line)) continue;
-          if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
-        }
-        pushSet();
-      } else {
-        // Legacy synthetic format: ALL-CAPS section headers ending in "· <dist>m"
-        const secHeadRe=/^([A-Z0-9][A-Z0-9 .,\-\u2013&\/']{2,60}?)\s*[\u00b7\-]\s*([\d,]+)\s*m$/;
-        const setStartRe=/^(?:(\d+)\s*[\u00d7x]\s*)?([\d,]+)\s*m\b\s*(?:@\s*([\d:]+'?))?\s*(.*)$/i;
-
-        lines.forEach(line=>{
-          const hm=line.match(secHeadRe);
-          if(hm && !/^\d/.test(line) && line===line.replace(/[a-z]/g,(c)=>c)){
-            pushSet();
-            curSec={title: hm[1].trim().replace(/\s+/g,' '), sets:[]};
-            sections.push(curSec);
-            return;
-          }
-          const sm=line.match(setStartRe);
-          if(sm && curSec){
-            pushSet();
-            const reps=parseInt(sm[1],10)||1;
-            const dist=parseInt((sm[2]||'0').replace(/,/g,''),10);
-            const interval=sm[3]||'';
-            let rest=sm[4]||'';
-            curSet={dist, txt:rest.trim(), equip:[], types:[], rest:'', _reps:reps, _interval:interval};
-            return;
-          }
-          if(curSet){ curSet.txt = (curSet.txt ? curSet.txt+' ' : '') + line; }
-        });
-        pushSet();
-      }
-
-      // post-process each set: extract equipment, rest note, type tags; fold reps/interval into txt prefix
-      sections.forEach(sec=>{
-        sec.sets = sec.sets.filter(s=>s.dist>0 && s.dist<=3000).map(s=>{
-          let txt=s.txt;
-          const low0=txt.toLowerCase();
-          equipWords.forEach(w=>{ if(new RegExp('\\b'+w+'s?\\b','i').test(txt)){ const g=equipMap[w]; if(g && !s.equip.includes(g)) s.equip.push(g); } });
-          txt = txt.replace(/\bfins\b/ig,'').replace(/\bpaddles\b/ig,'').replace(/\bpull buoy\b/ig,'').replace(/\bkickboard\b/ig,'').replace(/\bsnorkel\b/ig,'').replace(/\bband\b/ig,'');
-          const restM=txt.match(/rest\s*([\d:]+'?\"?)/i);
-          if(restM){ s.rest="Rest "+restM[1]; txt=txt.replace(restM[0],''); }
-          typeWords.forEach(([w,label])=>{ if(new RegExp('\\b'+w+'\\b','i').test(txt) && !s.types.includes(label)) s.types.push(label); });
-          if(!s.types.length) s.types.push('Swim');
-          txt=txt.replace(/\s{2,}/g,' ').replace(/\s+([.,])/g,'$1').trim();
-          let prefix = s._reps>1 ? (s._reps+'\u00d7') : '';
-          if(s._interval) prefix += (prefix?' ':'')+'@ '+s._interval;
-          const finalTxt = prefix ? (prefix+' '+txt).trim() : txt;
-          return {dist:s.dist*s._reps, txt:finalTxt||'Set', equip:s.equip, types:s.types, rest:s.rest};
-        });
-      });
-      const usable = sections.filter(s=>s.sets.length);
-      const total = usable.reduce((a,s)=>a+s.sets.reduce((x,y)=>x+y.dist,0),0);
-      if(!usable.length || !total) throw new Error('Couldn\u2019t find any sets in this PDF \u2014 try a clearer export');
-
+    const isImg = /^image\//i.test(file.type||'') || /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name||'');
+    // What is on screen now, so the import can be undone. A deep copy: mutatePlan edits in place.
+    const cur=(this.state.plans||{})[squadId];
+    const before = cur ? JSON.parse(JSON.stringify({sections:cur.sections||[], title:cur.title||''})) : null;
+    const name=String(file.name||'').slice(0,60);
+    this.setState({pdfImportBusy:true, pdfImportMsg:isImg?'Reading the photo…':'Reading PDF…', pdfImportOk:true, pdfImportUndo:null});
+    const done=(msg)=>this.setState({pdfImportBusy:false, pdfImportMsg:msg, pdfImportOk:true, pdfImportUndo: before ? {squadId, before} : null});
+    const applyLocal=(local, note)=>{
       this.mutatePlan(squadId, p=>{
-        p.sections = usable.map(s=>({id:this._uid('sec'), title:s.title, sets:s.sets.map(st=>({id:this._uid('s'), ...st}))}));
-        if(capturedTitle) p.title = capturedTitle;
+        p.sections = local.usable.map(s=>({id:this._uid('sec'), title:s.title, sets:s.sets.map(st=>({id:this._uid('s'), ...st}))}));
+        if(local.capturedTitle) p.title = local.capturedTitle;
       });
-      this.setState({pdfImportBusy:false, pdfImportMsg:'Imported '+total.toLocaleString()+'m across '+usable.length+' sections \u2713', pdfImportOk:true});
+      done('Imported '+local.total.toLocaleString()+'m across '+local.usable.length+' sections ✓'+(note||''));
+    };
+    const applyExact=(ex)=>{
+      this.mutatePlan(squadId, p=>{
+        p.sections = ex.sections.map(sec=>({id:this._uid('sec'), title:sec.title, rounds:sec.rounds>1?sec.rounds:undefined,
+          sets:sec.sets.map(st=>({id:this._uid('s'), ...st}))}));
+        if(ex.title) p.title = ex.title;
+      });
+      const n=ex.sections.reduce((a,s)=>a+s.sets.length,0);
+      done('Imported '+ex.total.toLocaleString()+'m \u2014 '+n+' sets in '+ex.sections.length+' sections, matching the sheet\u2019s own total \u2713');
+    };
+    try{
+      let lines=[], local=null;
+      if(!isImg){
+        lines = await this._pdfLines(file);
+        // The app's own sheet as it prints today: read here, exactly, with no network — and only
+        // if what it read adds up to the total the sheet prints.
+        let exact=null;
+        try{ exact=this._parseVortexExport(lines, lines.xs); }catch(err){ exact=null; }
+        if(exact){ applyExact(exact); return; }
+        try{ local=this._parsePlanLinesLocal(lines.slice()); }catch(err){ local=null; }
+        // The older layout's reader, held to the same arithmetic when the sheet prints a total.
+        // Without this it imported Chafik's 5,200 m session as 2,150 m.
+        const printedIdx=lines.findIndex((l,i)=>/^metres$/i.test(lines[i+1]||'') && /^[\d,]+$/.test(l));
+        const printed=printedIdx>=0 ? parseInt(lines[printedIdx].replace(/,/g,''),10) : 0;
+        if(local && printed && local.total!==printed) local=null;
+        const ours = lines.some(l=>/vortex/i.test(l));
+        if(ours && local && local.usable.length){ applyLocal(local); return; }
+      }
+      this.setState({pdfImportMsg:'Reading '+(isImg?'the photo':(name||'the plan'))+' — this takes a few seconds…'});
+      const res = await this._readPlanOnServer(file, isImg, lines);
+      if(res.ok){
+        const plan=res.plan;
+        this.mutatePlan(squadId, p=>{
+          p.sections = plan.sections.map(sec=>({id:this._uid('sec'), title:String(sec.title||'Set'),
+            sets:(sec.sets||[]).map(st=>({id:this._uid('s'), reps:Number(st.reps)||1, dist:Number(st.dist)||0, txt:String(st.txt||''),
+              equip:st.equip||[], types:st.types||['Swim'], strokes:st.strokes||[], labels:st.labels||[], zone:st.zone||'',
+              rest:st.rest||'', sendoff:st.sendoff||'', hr:''}))}));
+          if(plan.title) p.title = String(plan.title);
+        });
+        const n=plan.sections.reduce((a,s)=>a+(s.sets||[]).length,0);
+        done('Imported '+Number(plan.total||0).toLocaleString()+'m — '+n+' sets in '+plan.sections.length+' sections ✓ Check them, then save.');
+        return;
+      }
+      // The reader could not be reached or did not answer. If this phone's own reader found
+      // something, that is better than nothing — and it says which one was used.
+      if(local && local.usable.length){ applyLocal(local, ' (read on this phone — check the sets)'); return; }
+      throw new Error(res.error);
     } catch(err){
-      this.setState({pdfImportBusy:false, pdfImportMsg:(err && err.message) || 'Import failed \u2014 try a different PDF', pdfImportOk:false});
+      this.setState({pdfImportBusy:false, pdfImportMsg:(err && err.message) || 'Import failed — try a different file', pdfImportOk:false, pdfImportUndo:null});
     }
+  }
+  undoPdfImport(){
+    const u=this.state.pdfImportUndo; if(!u || !u.before) return;
+    this.mutatePlan(u.squadId, p=>{ p.sections=JSON.parse(JSON.stringify(u.before.sections||[])); p.title=u.before.title||p.title; });
+    this.setState({pdfImportUndo:null, pdfImportMsg:'Import undone — the plan is back as it was.', pdfImportOk:true});
   }
 
   printPlanNow(){
@@ -23704,7 +24011,7 @@ class Component extends DCLogic {
         lastLabel: lastL ? (lastL.typeLabel+' · '+lastL.valueLabel+' · T-pace '+this.fmt(last.tpace100)+'/100') : 'No test logged yet',
         dueLabel: due ? (last?'Retest due':'Test now') : (42-daysSince)+'d to retest',
         dueBg: due?'#FBE4E4':'#DCF5EA', dueFg: due?'#B42318':'#0C7A4F',
-        onSelect:()=>this.setState({tpaceSwId:sw.id, tpaceErr:''}) };
+        onSelect:()=>this.setState({tpaceSwId:sw.id, tpaceErr:'', tpaceOk:''}) };
     });
     const tpSel = tpRoster.find(sw=>sw.id===S.tpaceSwId) || null;
     const tpSelTests=(tpSel ? (this.tpaceTests[tpSel.id]||[]) : []).map((t,i)=>{ const L=this.tpaceTestLabels(t); return {
@@ -25543,6 +25850,7 @@ class Component extends DCLogic {
       onImportPdfClick:()=>{ const el=document.getElementById('vx-pdf-input'); if(el) el.click(); },
       pdfImportBusy:S.pdfImportBusy, pdfImportMsg:S.pdfImportMsg, pdfImportMsgColor: S.pdfImportOk?'#0C7A4F':'#B42318',
       onPdfFileChange:(e)=>this.handlePdfImport(e, S.squadId),
+      pdfImportUndoShow: !!(S.pdfImportUndo && S.pdfImportUndo.squadId===S.squadId && !S.pdfImportBusy), onPdfImportUndo:()=>this.undoPdfImport(),
       shareNote:S.shareNote, shareNoteColor: S.shareNote?'#0C7A4F':'transparent',
       attendSummary, attendList,
       meetChips, selMeet, resultRows,
@@ -26888,6 +27196,13 @@ class Component extends DCLogic {
       famNothingPosted: this._meetsSplit().upcoming.length===0
         && this._campsSplit().upcoming.length===0,
       onApiKeyCheck:()=>this.settingsCheckKey(),
+      tpRecoverShow: this._isFullAccess(),
+      tpRecoverCheckLabel: S.tpRecoverBusy==='check' ? 'Reading the backups\u2026 (up to a minute)' : 'Check the backups',
+      onTpRecoverCheck: ()=>{ if(!S.tpRecoverBusy) this.tpRecoverCheck(); },
+      tpRecoverMsg: S.tpRecoverMsg||'', tpRecoverMsgShow: !!S.tpRecoverMsg, tpRecoverMsgColor: S.tpRecoverOk===false ? '#B42318' : '#0C7A4F',
+      tpRecoverCanRestore: !!(S.tpRecoverFound && S.tpRecoverFound.count>0) && !S.tpRecoverBusy,
+      tpRecoverRestoreLabel: S.tpRecoverBusy==='restore' ? 'Putting them back\u2026' : ('Put back '+((S.tpRecoverFound&&S.tpRecoverFound.count)||0)+' test'+(((S.tpRecoverFound&&S.tpRecoverFound.count)===1)?'':'s')),
+      onTpRecoverRestore: ()=>{ if(!S.tpRecoverBusy) this.tpRecoverRestore(); },
       settingsMsg:S.settingsMsg, settingsMsgColor, settingsMsgShow:!!S.settingsMsg, swimmerTotal, meetTotal:this.allMeets().length, onSettingsReset:()=>this.settingsReset(),
       onForceSync:()=>this.forceSyncNow(), syncMsg:S.syncMsg||'', syncMsgShow:!!S.syncMsg, syncMsgColor:S.syncMsgColor||'#0C7A4F',
       onDbTest:()=>this.dbSelfTest(), dbTestMsg:S.dbTestMsg||'', dbTestShow:!!S.dbTestMsg, dbTestColor:S.dbTestColor||'#7A8296',
@@ -27333,7 +27648,7 @@ class Component extends DCLogic {
       tpFixedHead, tpFixedNote, tpFixedPlaceholder,
       tpaceDist:S.tpaceDist, onTpaceDist:(e)=>this.setState({tpaceDist:e.target.value}),
       tpFixedPreview, tpFixedPreviewShow: !!tpFixedPreview, tpFixedPreviewPaces,
-      tpaceTime:S.tpaceTime, onTpaceTime:(e)=>this.setState({tpaceTime:e.target.value}), tpaceErr:S.tpaceErr, tpaceErrShow:!!S.tpaceErr,
+      tpaceTime:S.tpaceTime, onTpaceTime:(e)=>this.setState({tpaceTime:e.target.value}), tpaceErr:S.tpaceErr, tpaceErrShow:!!S.tpaceErr, tpaceOk:S.tpaceOk||'', tpaceOkShow:!!S.tpaceOk && !S.tpaceErr,
       onTpaceLog: tpSel?()=>this.tpaceLog(tpSel.id):()=>this.setState({tpaceErr:'Pick a swimmer first.'}),
       onTpaceBack:()=>this.setState({tpaceSwId:null}),
       tpSelTests,
