@@ -7863,6 +7863,18 @@ if ('serviceWorker' in navigator) {
                             </sc-for>
                             <button onclick="{{ onMeetImportConfirm }}" style="background:#0C7A4F;color:#fff;border:none;border-radius:10px;padding:10px;font-family:inherit;font-weight:700;font-size:12.5px;cursor:pointer">Confirm &amp; merge into roster</button>
                           </sc-if>
+                          <!-- One meet imported under two names (a short name typed by hand, the full name from
+                               the file) shows every swim twice on a profile. This folds one name's
+                               swims into the other, keeping each swim once. -->
+                          <sc-if value="{{ meetMergeShow }}" hint-placeholder-val="{{ false }}">
+                            <p style="margin:8px 2px 0;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#9AA2B4;font-weight:700">Same meet under two names?</p>
+                            <label style="display:flex;flex-direction:column;gap:3px"><span style="font-size:11px;color:#7A8296">Move the swims recorded under</span>
+                              <select value="{{ meetMergeFrom }}" onchange="{{ onMeetMergeFrom }}" aria-label="Meet name to fold in" style="width:100%;box-sizing:border-box;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:9px 10px;font-family:inherit;font-size:12px;color:#0C1116;outline:none"><sc-for list="{{ meetMergeFromOpts }}" as="o" hint-placeholder-count="4"><option value="{{ o.value }}">{{ o.label }}</option></sc-for></select></label>
+                            <label style="display:flex;flex-direction:column;gap:3px"><span style="font-size:11px;color:#7A8296">into</span>
+                              <select value="{{ meetMergeTo }}" onchange="{{ onMeetMergeTo }}" aria-label="Meet name to keep" style="width:100%;box-sizing:border-box;background:#F8FAFC;border:1px solid #E5E9F0;border-radius:10px;padding:9px 10px;font-family:inherit;font-size:12px;color:#0C1116;outline:none"><sc-for list="{{ meetMergeToOpts }}" as="o" hint-placeholder-count="4"><option value="{{ o.value }}">{{ o.label }}</option></sc-for></select></label>
+                            <p style="margin:0 2px;font-size:11px;color:#7A8296;line-height:1.5">{{ meetMergeHint }}</p>
+                            <button onclick="{{ onMeetMerge }}" style="background:#fff;color:var(--vx-blue-dark);border:1px solid var(--vx-blue);border-radius:10px;padding:10px;font-family:inherit;font-weight:700;font-size:12.5px;cursor:pointer">Merge meet names</button>
+                          </sc-if>
                         </div>
                       </sc-if>
 
@@ -9515,7 +9527,7 @@ if ('serviceWorker' in navigator) {
 // this file, and then a fix that is genuinely deployed appears to have changed nothing — you
 // end up debugging the fix instead of the cache. Shown by "Check the reader" so a screenshot
 // answers that question before anything else is argued about. Bump it when changing this file.
-const VX_BUILD='2026-12-14a';
+const VX_BUILD='2026-12-14b';
 // Whether the roster is one document or one row per swimmer is NOT decided here any more.
 //
 // It was a constant in this file, which is the wrong place for it twice over: a build flag flips
@@ -20234,6 +20246,59 @@ class Component extends DCLogic {
         +(dobFilled ? (' · '+dobFilled+' date'+(dobFilled===1?'':'s')+' of birth filled in from the file') : '')
         +((prev.unmatched||[]).length ? (' · '+prev.unmatched.length+' not on the roster, skipped') : '')});
   }
+  /** Every meet name the roster has swims under, with how many. */
+  _recordedMeetNames(){
+    const n={};
+    this.squads.forEach(sq=>{ (this.roster[sq.id]||[]).forEach(sw=>{
+      (sw.results||[]).forEach(r=>{ if(r && r.meet) n[r.meet]=(n[r.meet]||0)+1; }); }); });
+    return Object.keys(n).sort((a,b)=>a.localeCompare(b)).map(name=>({name, swims:n[name]}));
+  }
+  /** Fold every swim recorded under `from` into `to`. A swim `to` already holds — same event,
+   *  course and time, on the same day when both days are known — is kept once, as `to` has it;
+   *  the rest are re-filed under `to`. PBs that named `from` name `to` afterwards. */
+  meetMergeNames(from, to){
+    from=String(from||''); to=String(to||'');
+    if(!from || !to || from===to) return {ok:false, why:'Pick two different meet names.'};
+    const iso=d=>this._toISODate(d)||'';
+    const k=r=>[r.event||'', r.course||'L', (+r.sec).toFixed(2)].join('|');
+    let swimmers=0, moved=0, dropped=0;
+    this.squads.forEach(sq=>{ (this.roster[sq.id]||[]).forEach(sw=>{
+      const res=sw.results||[];
+      if(!res.some(r=>r && r.meet===from)) return;
+      const target=res.filter(r=>r && r.meet===to);
+      // A kept swim picks up a place or splits only the dropped copy had. Held aside and put in
+      // at the end, because the copy that is kept can come before or after the one dropped.
+      const better=new Map();
+      const out=[];
+      res.forEach(r=>{
+        if(!r || r.meet!==from){ out.push(r); return; }
+        const twin=target.find(t=>k(t)===k(r) && (!iso(t.date) || !iso(r.date) || iso(t.date)===iso(r.date)));
+        if(twin){
+          let keep=better.get(twin)||twin;
+          if(r.place && !keep.place) keep={...keep, place:r.place};
+          if(Array.isArray(r.splits) && r.splits.length && !(Array.isArray(keep.splits) && keep.splits.length)) keep={...keep, splits:r.splits};
+          if(keep!==twin) better.set(twin, keep);
+          dropped++; return;
+        }
+        const re={...r, meet:to}; out.push(re); target.push(re); moved++;
+      });
+      for(let i=0;i<out.length;i++){ const b=better.get(out[i]); if(b) out[i]=b; }
+      const pbs=(sw.pbs||[]).map(p=>(p && p.meet===from) ? {...p, meet:to} : p);
+      sw.results=out; sw.pbs=pbs;
+      const _patch={results:out, pbs};
+      const own=((this.rosterEdits.added||{})[sq.id]||[]).find(x=>x && x.id===sw.id);
+      if(own) Object.assign(own, _patch);
+      else {
+        this.rosterEdits.edits[sq.id]=this.rosterEdits.edits[sq.id]||{};
+        this.rosterEdits.edits[sq.id][sw.id]=Object.assign({}, this.rosterEdits.edits[sq.id][sw.id]||{}, _patch);
+      }
+      swimmers++;
+    }); });
+    if(!swimmers) return {ok:false, why:'No swims are recorded under \u201c'+from+'\u201d.'};
+    this.persistRosterEdits();
+    try{ this.audit('meet.merge', to, {from, to, swimmers, moved, duplicates:dropped}); }catch(e){}
+    return {ok:true, swimmers, moved, dropped};
+  }
   // The same swim imported twice is one swim. Re-importing a meet used to add every result a
   // second time; now a swim already on file is kept and only picks up the splits it lacked —
   // which is how results imported before splits were read get their 50s.
@@ -26684,6 +26749,29 @@ class Component extends DCLogic {
       onSwAddSave, swRows, swEmpty,
       meetEdit, meetsMsg:meetsMsg, meetsMsgShow:meetsMsgShow, meetsMsgBg:meetsMsgBg,
       meetsMsgEdge:meetsMsgEdge, meetsMsgFg:meetsMsgFg, onMeetsMsgClear:onMeetsMsgClear,
+      ...(()=>{
+        const names=S.meetImportOpen ? this._recordedMeetNames() : [];
+        const opts=names.map(x=>({value:x.name, label:x.name+' \u00b7 '+x.swims+' swim'+(x.swims===1?'':'s')}));
+        const has=v=>names.some(x=>x.name===v);
+        const from=has(S.meetMergeFrom) ? S.meetMergeFrom : (names[0]?names[0].name:'');
+        const toList=opts.filter(o=>o.value!==from);
+        const to=(has(S.meetMergeTo) && S.meetMergeTo!==from) ? S.meetMergeTo : (toList[0]?toList[0].value:'');
+        return {
+          meetMergeShow: names.length>1, meetMergeFrom:from, meetMergeTo:to,
+          meetMergeFromOpts:opts, meetMergeToOpts:toList,
+          meetMergeHint: S.meetMergeMsg || ('Swims already under \u201c'+to+'\u201d are kept once. \u201c'+from+'\u201d disappears from every profile.'),
+          onMeetMergeFrom:(e)=>this.setState({meetMergeFrom:e.target.value, meetMergeMsg:''}),
+          onMeetMergeTo:(e)=>this.setState({meetMergeTo:e.target.value, meetMergeMsg:''}),
+          onMeetMerge:()=>{
+            if(!from || !to) return;
+            if(!window.confirm('Move every swim recorded under \u201c'+from+'\u201d into \u201c'+to+'\u201d?\n\nA swim already recorded under \u201c'+to+'\u201d is kept once. This cannot be undone from the app.')) return;
+            const r=this.meetMergeNames(from, to);
+            this.setState({meetMergeFrom:'', meetMergeTo:'', meetMergeMsg: r.ok
+              ? ('Merged \u2713 \u00b7 '+r.swimmers+' swimmer'+(r.swimmers===1?'':'s')+' \u00b7 '+r.dropped+' duplicate swim'+(r.dropped===1?'':'s')+' removed \u00b7 '+r.moved+' moved')
+              : r.why});
+          },
+        };
+      })(),
       meetImportOpen:S.meetImportOpen, onMeetImportToggle:()=>this.setState({meetImportOpen:!S.meetImportOpen}), meetImportChevron,
       hytekIsPaste:(S.hytekMode||'paste')==='paste', hytekIsPdf:S.hytekMode==='pdf',
       hytekModePasteBg:(S.hytekMode||'paste')==='paste'?'#fff':'transparent', hytekModePasteFg:(S.hytekMode||'paste')==='paste'?'#0C1116':'#7A8296',
